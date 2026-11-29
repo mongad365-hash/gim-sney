@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, Browsers, makeCacheableSignalKeyStore } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const http = require('http');
 const fs = require('fs');
@@ -8,10 +8,10 @@ let DatabaseSync = null;
 try { ({ DatabaseSync } = require('node:sqlite')); } catch (_) { DatabaseSync = null; }
 
 let JimpClass = null;
-try {
-    const jimpMod = require('jimp');
-    JimpClass = jimpMod.Jimp || jimpMod.default || jimpMod;
-} catch (_) { JimpClass = null; }
+try { const jm = require('jimp'); JimpClass = jm.Jimp || jm.default || jm; } catch (_) { JimpClass = null; }
+
+let QRCodeLib = null;
+try { QRCodeLib = require('qrcode'); } catch (_) { QRCodeLib = null; }
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6KeFgt7wruY4XiA-_lb7u5SjVftPUIq6kQTbA3VPv891A";
 const SERPER_API_KEY = process.env.SERPER_API_KEY || "";
@@ -21,12 +21,26 @@ const SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
 const botSentIds = new Set();
 const lastUserImages = new Map();
+let latestQrString = null;
 
 process.on('uncaughtException', (err) => console.error('[ERREUR]:', err.message));
 process.on('unhandledRejection', (err) => console.error('[PROMESSE]:', err.message));
 
 const PORT = process.env.PORT || 10000;
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
+    if (req.url === '/qr') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        if (!latestQrString) {
+            return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>GIM SNEY WhatsApp</h2><p>Soit déjà connecté, soit QR en attente. Recharge dans 5s.</p></body></html>');
+        }
+        if (QRCodeLib) {
+            try {
+                const svg = await QRCodeLib.toString(latestQrString, { type: 'svg', width: 320 });
+                return res.end(`<html><body style="font-family:sans-serif;text-align:center;padding:30px"><h2>Scanne avec WhatsApp</h2>${svg}<p>WhatsApp &rarr; Appareils connectés &rarr; Connecter un appareil</p></body></html>`);
+            } catch (_) {}
+        }
+        return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR prêt dans les Logs</h2><p>Ajoute "qrcode": "^1.5.4" dans package.json pour l\'afficher ici.</p></body></html>');
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('GIM SNEY IA PRO est 100% active et en ligne 24h/24 !\nCreee par ILUNGA MONGA DIEUDONNE.');
 }).listen(PORT, () => console.log(`[HTTP] Serveur actif sur le port ${PORT} | Jimp=${Boolean(JimpClass)}`));
@@ -184,18 +198,4 @@ class CreatorMemoryEngine {
         if (String(actorPhone).replace(/\D/g, '') !== this.authorizedPhone) return { deleted: false, reason: 'Accès refusé.' };
         const old = this.getMemoryById(id);
         if (!old) return { deleted: false, reason: `ID ${id} introuvable.` };
-        if (this.backend === 'sqlite') this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
-        else { this.state.memories = this.state.memories.filter(m => m.id !== id); this.persistJson(); }
-        this.logAudit(id, 'DELETE', old.information, null, this.authorizedPhone);
-        return { deleted: !this.getMemoryById(id) };
-    }
-    createBackup() {
-        const dest = path.join(this.backupDir, `backup_${new Date().toISOString().replace(/[:.]/g, '-')}.${this.backend === 'sqlite' ? 'sqlite' : 'json'}`);
-        fs.copyFileSync(this.backend === 'sqlite' ? this.sqlitePath : this.jsonPath, dest);
-        return dest;
-    }
-    searchRelevant(query = "", isCreator = false) {
-        if (!isCreator) return { authorized: false, contextText: `ACCES RESTREINT : Ne divulgue pas la vie privée du Créateur.` };
-        const persons = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM persons`).all() : this.state.persons;
-        const relations = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM family_relations`).all() : this.state.family_relations;
-        const events = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM events`).all() : this.s
+        if (this.backend === 'sqlite') this.db.prepare(`DELETE FROM
