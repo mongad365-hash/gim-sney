@@ -1,8 +1,4 @@
-const baileys = require('@whiskeysockets/baileys');
-const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason, downloadContentFromMessage } = baileys;
-const fetchWaVersion = baileys.fetchLatestWaWebVersion || baileys.fetchLatestWAWebVersion || null;
-
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const http = require('http');
 const fs = require('fs');
@@ -54,7 +50,7 @@ http.createServer(async (req, res) => {
                 return res.end(`<html><head><meta http-equiv="refresh" content="10"></head><body style="font-family:sans-serif;text-align:center;padding:30px"><h2>Scanne avec WhatsApp</h2>${svg}</body></html>`);
             } catch (_) {}
         }
-        return res.end('<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR en attente</h2><p>Utilise <a href="/pair">/pair</a> ou ajoute "qrcode": "^1.5.4" dans package.json.</p></body></html>');
+        return res.end('<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR en attente</h2><p>Ajoute "qrcode": "^1.5.4" dans package.json pour scanner le QR ici, ou utilise <a href="/pair">/pair</a>.</p></body></html>');
     }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('GIM SNEY IA PRO est 100% active et en ligne 24h/24 !\nCreee par ILUNGA MONGA DIEUDONNE.');
@@ -702,30 +698,19 @@ async function askGemini(groupJid, userIdentity, question, media = null, modelIn
 }
 
 // ==========================================
-// BOT WHATSAPP (BLOC CONNEXION D'ORIGINE RESTAURE)
+// BOT WHATSAPP (EXACT CODE D'ORIGINE)
 // ==========================================
 async function startBot() {
     try {
         const { state, saveCreds } = await useMultiFileAuthState('session_auth');
-
-        let waVersion;
-        if (fetchWaVersion) {
-            try {
-                const res = await fetchWaVersion({});
-                if (res?.version) waVersion = res.version;
-            } catch (_) {}
-        }
-
         const sock = makeWASocket({
             logger: pino({ level: 'silent' }),
             auth: state,
-            ...(waVersion ? { version: waVersion } : {}),
             browser: ['Ubuntu', 'Chrome', '20.0.04']
         });
 
         if (!sock.authState.creds.registered) {
             setTimeout(async () => {
-                if (sock.authState.creds.registered) return;
                 try {
                     const code = await sock.requestPairingCode(CREATOR_PHONE);
                     latestPairingCode = code;
@@ -741,22 +726,17 @@ async function startBot() {
 
         sock.ev.on('connection.update', (update) => {
             const { connection, lastDisconnect, qr } = update;
-            if (qr && !sock.authState.creds.registered) {
-                latestQrString = qr;
-            }
+            if (qr && !sock.authState.creds.registered) latestQrString = qr;
             if (connection === 'open') {
                 isWaConnected = true;
                 latestQrString = null;
                 latestPairingCode = null;
-                console.log(`🎉 GIM SNEY PRO ACTIF (${creatorDB ? creatorDB.getStatsSummary() : 'OK'}) !`);
+                console.log('🎉 GIM SNEY EST 100% ACTIF SUR WHATSAPP !');
             }
             if (connection === 'close') {
                 isWaConnected = false;
                 const code = lastDisconnect?.error?.output?.statusCode;
-                if (code === DisconnectReason.loggedOut) {
-                    try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
-                    setTimeout(() => startBot(), 4000);
-                } else {
+                if (code !== DisconnectReason.loggedOut) {
                     setTimeout(() => startBot(), 3000);
                 }
             }
