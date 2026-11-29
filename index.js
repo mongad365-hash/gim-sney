@@ -19,27 +19,40 @@ const GEMINI_FALLBACK_MODELS = [...new Set([process.env.GEMINI_MODEL || "gemini-
 const CREATOR_PHONE = "243977332867";
 const SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
+
 const botSentIds = new Set();
 const lastUserImages = new Map();
 let latestQrString = null;
+let latestPairingCode = null;
+let latestPairingTime = 0;
+let isWaConnected = false;
 
 process.on('uncaughtException', (err) => console.error('[ERREUR]:', err.message));
 process.on('unhandledRejection', (err) => console.error('[PROMESSE]:', err.message));
 
 const PORT = process.env.PORT || 10000;
 http.createServer(async (req, res) => {
+    if (req.url === '/pair') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        if (isWaConnected) {
+            return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>✅ GIM SNEY est déjà connecté à WhatsApp !</h2></body></html>');
+        }
+        const ageSec = latestPairingTime ? Math.floor((Date.now() - latestPairingTime) / 1000) : null;
+        const codeHtml = latestPairingCode
+            ? `<div style="font-size:34px;font-weight:bold;letter-spacing:4px;color:#00a884;margin:20px 0">${latestPairingCode}</div><p>Généré il y a <b>${ageSec}s</b> (valide ~60s)</p><button onclick="navigator.clipboard.writeText('${latestPairingCode}')" style="padding:12px 24px;font-size:16px;border:none;border-radius:8px;background:#00a884;color:#fff;cursor:pointer">📋 Copier le code</button>`
+            : `<p>⏳ Génération du code en cours... patien­te quelques secondes.</p>`;
+        return res.end(`<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:30px;background:#0b141a;color:#e9edef"><h2>📱 Connexion WhatsApp GIM SNEY</h2>${codeHtml}<p style="margin-top:20px;font-size:13px;color:#8696a0">Actualisation automatique toutes les 5 secondes</p></body></html>`);
+    }
     if (req.url === '/qr') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        if (!latestQrString) {
-            return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>GIM SNEY WhatsApp</h2><p>Soit déjà connecté, soit QR en attente. Recharge dans 5s.</p></body></html>');
-        }
-        if (QRCodeLib) {
+        if (isWaConnected) return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>✅ GIM SNEY est connecté !</h2></body></html>');
+        if (latestQrString && QRCodeLib) {
             try {
                 const svg = await QRCodeLib.toString(latestQrString, { type: 'svg', width: 320 });
-                return res.end(`<html><body style="font-family:sans-serif;text-align:center;padding:30px"><h2>Scanne avec WhatsApp</h2>${svg}<p>WhatsApp &rarr; Appareils connectés &rarr; Connecter un appareil</p></body></html>`);
+                return res.end(`<html><head><meta http-equiv="refresh" content="10"></head><body style="font-family:sans-serif;text-align:center;padding:30px"><h2>Scanne avec WhatsApp</h2>${svg}<p>WhatsApp &rarr; Appareils connectés &rarr; Connecter un appareil</p></body></html>`);
             } catch (_) {}
         }
-        return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR prêt dans les Logs</h2><p>Ajoute "qrcode": "^1.5.4" dans package.json pour l\'afficher ici.</p></body></html>');
+        return res.end('<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR en attente</h2><p>Ajoute "qrcode": "^1.5.4" dans package.json pour afficher le QR ici, ou utilise <a href="/pair">/pair</a>.</p></body></html>');
     }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('GIM SNEY IA PRO est 100% active et en ligne 24h/24 !\nCreee par ILUNGA MONGA DIEUDONNE.');
@@ -461,10 +474,7 @@ async function annotateImageBuffer(buffer, spec) {
         }
         const outBuf = typeof img.getBufferAsync === 'function' ? await img.getBufferAsync('image/png') : await img.getBuffer('image/png');
         return { buffer: outBuf, mimeType: 'image/png' };
-    } catch (e) {
-        console.warn('[ANNOTATE]', e.message);
-        return null;
-    }
+    } catch (e) { return null; }
 }
 
 async function locateTargetOnImage(imageBuffer, mimeType, targetDesc) {
@@ -712,8 +722,12 @@ async function startBot() {
         const triggerPairingCode = async () => {
             if (pairingRequested || sock.authState.creds.registered) return;
             pairingRequested = true;
-            try { console.log("\n👉 NOUVEAU CODE WHATSAPP (valide 60s) : " + (await sock.requestPairingCode(CREATOR_PHONE)) + "\n"); }
-            catch (e) { pairingRequested = false; console.error("[WA] Erreur code:", e.message); }
+            try {
+                const code = await sock.requestPairingCode(CREATOR_PHONE);
+                latestPairingCode = code;
+                latestPairingTime = Date.now();
+                console.log("\n👉 NOUVEAU CODE WHATSAPP : " + code + "\n");
+            } catch (e) { pairingRequested = false; console.error("[WA] Erreur code:", e.message); }
         };
 
         sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -722,16 +736,18 @@ async function startBot() {
                 triggerPairingCode();
             }
             if (connection === 'open') {
+                isWaConnected = true;
                 latestQrString = null;
+                latestPairingCode = null;
                 console.log(`🎉 GIM SNEY PRO ACTIF (${creatorDB ? creatorDB.getStatsSummary() : 'OK'}) !`);
             }
             if (connection === 'close') {
+                isWaConnected = false;
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 if (statusCode === DisconnectReason.loggedOut) {
                     try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
                 }
-                const delay = statusCode === 515 ? 1500 : 4000;
-                setTimeout(() => startBot(), delay);
+                setTimeout(() => startBot(), statusCode === 515 ? 1500 : 4000);
             }
         });
         sock.ev.on('creds.update', saveCreds);
