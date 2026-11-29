@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, Browsers, makeCacheableSignalKeyStore } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const http = require('http');
 const fs = require('fs');
@@ -8,10 +8,10 @@ let DatabaseSync = null;
 try { ({ DatabaseSync } = require('node:sqlite')); } catch (_) { DatabaseSync = null; }
 
 let JimpClass = null;
-try {
-    const jimpMod = require('jimp');
-    JimpClass = jimpMod.Jimp || jimpMod.default || jimpMod;
-} catch (_) { JimpClass = null; }
+try { const jm = require('jimp'); JimpClass = jm.Jimp || jm.default || jm; } catch (_) { JimpClass = null; }
+
+let QRCodeLib = null;
+try { QRCodeLib = require('qrcode'); } catch (_) { QRCodeLib = null; }
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6KeFgt7wruY4XiA-_lb7u5SjVftPUIq6kQTbA3VPv891A";
 const SERPER_API_KEY = process.env.SERPER_API_KEY || "";
@@ -21,12 +21,26 @@ const SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
 const botSentIds = new Set();
 const lastUserImages = new Map();
+let latestQrString = null;
 
 process.on('uncaughtException', (err) => console.error('[ERREUR]:', err.message));
 process.on('unhandledRejection', (err) => console.error('[PROMESSE]:', err.message));
 
 const PORT = process.env.PORT || 10000;
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
+    if (req.url === '/qr') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        if (!latestQrString) {
+            return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>GIM SNEY WhatsApp</h2><p>Soit déjà connecté, soit QR en attente. Recharge dans 5s.</p></body></html>');
+        }
+        if (QRCodeLib) {
+            try {
+                const svg = await QRCodeLib.toString(latestQrString, { type: 'svg', width: 320 });
+                return res.end(`<html><body style="font-family:sans-serif;text-align:center;padding:30px"><h2>Scanne avec WhatsApp</h2>${svg}<p>WhatsApp &rarr; Appareils connectés &rarr; Connecter un appareil</p></body></html>`);
+            } catch (_) {}
+        }
+        return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>QR prêt dans les Logs</h2><p>Ajoute "qrcode": "^1.5.4" dans package.json pour l\'afficher ici.</p></body></html>');
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('GIM SNEY IA PRO est 100% active et en ligne 24h/24 !\nCreee par ILUNGA MONGA DIEUDONNE.');
 }).listen(PORT, () => console.log(`[HTTP] Serveur actif sur le port ${PORT} | Jimp=${Boolean(JimpClass)}`));
@@ -683,22 +697,41 @@ async function startBot() {
         const { state, saveCreds } = await useMultiFileAuthState('session_auth');
         let waVersion;
         try { waVersion = (await fetchLatestBaileysVersion()).version; } catch (_) {}
-        const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, ...(waVersion ? { version: waVersion } : {}), browser: ['Ubuntu', 'Chrome', '20.0.04'] });
+
+        const silentLogger = pino({ level: 'silent' });
+        const sock = makeWASocket({
+            logger: silentLogger,
+            auth: makeCacheableSignalKeyStore ? { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, silentLogger) } : state,
+            ...(waVersion ? { version: waVersion } : {}),
+            browser: Browsers?.macOS ? Browsers.macOS('Chrome') : ['Mac OS', 'Chrome', '121.0.0'],
+            markOnlineOnConnect: false,
+            syncFullHistory: false
+        });
 
         let pairingRequested = false;
         const triggerPairingCode = async () => {
             if (pairingRequested || sock.authState.creds.registered) return;
             pairingRequested = true;
-            try { console.log("\n👉 CODE WHATSAPP : " + (await sock.requestPairingCode(CREATOR_PHONE)) + "\n"); } catch (e) { pairingRequested = false; }
+            try { console.log("\n👉 NOUVEAU CODE WHATSAPP (valide 60s) : " + (await sock.requestPairingCode(CREATOR_PHONE)) + "\n"); }
+            catch (e) { pairingRequested = false; console.error("[WA] Erreur code:", e.message); }
         };
-        if (!sock.authState.creds.registered) setTimeout(triggerPairingCode, 5000);
 
         sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
-            if (qr && !sock.authState.creds.registered) triggerPairingCode();
-            if (connection === 'open') console.log(`🎉 GIM SNEY PRO ACTIF (${creatorDB ? creatorDB.getStatsSummary() : 'OK'}) !`);
+            if (qr && !sock.authState.creds.registered) {
+                latestQrString = qr;
+                triggerPairingCode();
+            }
+            if (connection === 'open') {
+                latestQrString = null;
+                console.log(`🎉 GIM SNEY PRO ACTIF (${creatorDB ? creatorDB.getStatsSummary() : 'OK'}) !`);
+            }
             if (connection === 'close') {
-                if (lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut) { try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {} }
-                setTimeout(() => startBot(), 4000);
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                if (statusCode === DisconnectReason.loggedOut) {
+                    try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
+                }
+                const delay = statusCode === 515 ? 1500 : 4000;
+                setTimeout(() => startBot(), delay);
             }
         });
         sock.ev.on('creds.update', saveCreds);
