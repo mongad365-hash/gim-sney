@@ -15,17 +15,42 @@ const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory
 
 const botSentIds = new Set(), lastUserImages = new Map();
 let latestQrString = null, latestPairingCode = null, latestPairingTime = 0, isWaConnected = false;
+let activeSock = null, reconnectTimer = null, isRenewing = false;
 
 process.on('uncaughtException', (e) => console.error('[ERREUR]:', e.message));
 process.on('unhandledRejection', (e) => console.error('[PROMESSE]:', e.message));
 
+function scheduleBotStart(delay = 3000) {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; startBot(); }, delay);
+}
+
+function renewPairingSession() {
+    if (isRenewing) return;
+    isRenewing = true;
+    latestPairingCode = null; latestPairingTime = 0; latestQrString = null; isWaConnected = false;
+    try { if (activeSock) activeSock.end(undefined); } catch (_) {}
+    activeSock = null;
+    try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
+    scheduleBotStart(1200);
+    setTimeout(() => { isRenewing = false; }, 4000);
+}
+
 const PORT = process.env.PORT || 10000;
 http.createServer(async (req, res) => {
-    if (req.url === '/pair') {
+    if (req.url && req.url.startsWith('/pair')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        if (isWaConnected) return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>✅ Connecté à WhatsApp !</h2></body></html>');
-        const age = latestPairingTime ? Math.floor((Date.now() - latestPairingTime) / 1000) : 0;
-        return res.end(`<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:30px;background:#0b141a;color:#e9edef"><h2>Code WhatsApp GIM SNEY</h2>${latestPairingCode ? `<div style="font-size:32px;font-weight:bold;color:#00a884;margin:15px">${latestPairingCode}</div><p>Il y a ${age}s</p><button onclick="navigator.clipboard.writeText('${latestPairingCode}')" style="padding:10px 20px;background:#00a884;color:#fff;border:0;border-radius:6px">📋 Copier</button>` : '<p>⏳ En attente...</p>'}</body></html>`);
+        if (isWaConnected) return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>✅ GIM SNEY est connecté à WhatsApp !</h2></body></html>');
+        if (req.url.includes('renew=1')) {
+            renewPairingSession();
+            return res.end('<html><head><meta http-equiv="refresh" content="3;url=/pair"></head><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>⏳ Création d\'un nouveau code tout neuf...</h2><p>Patiente 6 à 8 secondes...</p></body></html>');
+        }
+        const age = latestPairingTime ? Math.floor((Date.now() - latestPairingTime) / 1000) : 9999;
+        const fresh = latestPairingCode && age <= 75;
+        const body = fresh
+            ? `<div style="font-size:34px;font-weight:bold;letter-spacing:4px;color:#00a884;margin:15px">${latestPairingCode}</div><p>Code frais : il y a <b>${age}s</b> (valide ~60s)</p><button onclick="navigator.clipboard.writeText('${latestPairingCode}')" style="padding:12px 24px;font-size:16px;background:#00a884;color:#fff;border:0;border-radius:8px;margin:8px">📋 Copier le code</button><br><a href="/pair?renew=1" style="display:inline-block;margin-top:16px;color:#8696a0">🔄 Nouveau code</a>`
+            : `<p style="color:#ff8a80;font-size:16px">${latestPairingCode ? `⚠️ Code expiré (il y a ${age}s)` : '⏳ Aucun code actif'}</p><a href="/pair?renew=1" style="display:inline-block;padding:14px 26px;font-size:16px;font-weight:bold;background:#00a884;color:#fff;text-decoration:none;border-radius:8px;margin-top:12px">🔄 Générer un nouveau code</a>`;
+        return res.end(`<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:30px;background:#0b141a;color:#e9edef"><h2>📱 Connexion WhatsApp GIM SNEY</h2>${body}</body></html>`);
     }
     if (req.url === '/qr') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -293,16 +318,29 @@ async function startBot() {
     try {
         const { state, saveCreds } = await useMultiFileAuthState('session_auth');
         const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Ubuntu', 'Chrome', '20.0.04'] });
+        activeSock = sock;
+
         if (!sock.authState.creds.registered) {
             setTimeout(async () => {
+                if (activeSock !== sock || sock.authState.creds.registered) return;
                 try { const c = await sock.requestPairingCode(CREATOR_PHONE); latestPairingCode = c; latestPairingTime = Date.now(); console.log("\n👉 CODE WHATSAPP : " + c + "\n"); }
                 catch (e) { console.error("Erreur code:", e.message); }
             }, 6000);
         }
         sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
+            if (activeSock !== sock) return;
             if (qr && !sock.authState.creds.registered) latestQrString = qr;
             if (connection === 'open') { isWaConnected = true; latestQrString = null; latestPairingCode = null; console.log('🎉 GIM SNEY ACTIF SUR WHATSAPP !'); }
-            if (connection === 'close') { isWaConnected = false; if (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut) setTimeout(() => startBot(), 3000); }
+            if (connection === 'close') {
+                isWaConnected = false;
+                const code = lastDisconnect?.error?.output?.statusCode;
+                if (code === DisconnectReason.loggedOut) {
+                    latestPairingCode = null; latestPairingTime = 0;
+                    try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
+                } else {
+                    scheduleBotStart(3000);
+                }
+            }
         });
         sock.ev.on('creds.update', saveCreds);
 
@@ -354,7 +392,7 @@ async function startBot() {
                 finally { await sock.sendPresenceUpdate('paused', sender); }
             }
         });
-    } catch (e) { setTimeout(() => startBot(), 5000); }
+    } catch (e) { console.error("Erreur startBot:", e.message); scheduleBotStart(5000); }
 }
 
 startBot();
