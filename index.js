@@ -8,7 +8,7 @@ try { QRCodeLib = require('qrcode'); } catch (_) {}
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6KeFgt7wruY4XiA-_lb7u5SjVftPUIq6kQTbA3VPv891A";
 const SERPER_API_KEY = process.env.SERPER_API_KEY || "";
-const GEMINI_FALLBACK_MODELS = [...new Set([process.env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"])];
+const GEMINI_FALLBACK_MODELS = [...new Set([process.env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])];
 const CREATOR_PHONE = "243977332867";
 const SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
@@ -43,13 +43,12 @@ http.createServer(async (req, res) => {
         if (isWaConnected) return res.end('<html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>✅ GIM SNEY est connecté à WhatsApp !</h2></body></html>');
         if (req.url.includes('renew=1')) {
             renewPairingSession();
-            return res.end('<html><head><meta http-equiv="refresh" content="3;url=/pair"></head><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>⏳ Création d\'un nouveau code tout neuf...</h2><p>Patiente 6 à 8 secondes...</p></body></html>');
+            return res.end('<html><head><meta http-equiv="refresh" content="3;url=/pair"></head><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0b141a;color:#e9edef"><h2>⏳ Création d\'un nouveau code...</h2><p>Patiente 6 à 8 secondes...</p></body></html>');
         }
         const age = latestPairingTime ? Math.floor((Date.now() - latestPairingTime) / 1000) : 9999;
-        const fresh = latestPairingCode && age <= 75;
-        const body = fresh
-            ? `<div style="font-size:34px;font-weight:bold;letter-spacing:4px;color:#00a884;margin:15px">${latestPairingCode}</div><p>Code frais : il y a <b>${age}s</b> (valide ~60s)</p><button onclick="navigator.clipboard.writeText('${latestPairingCode}')" style="padding:12px 24px;font-size:16px;background:#00a884;color:#fff;border:0;border-radius:8px;margin:8px">📋 Copier le code</button><br><a href="/pair?renew=1" style="display:inline-block;margin-top:16px;color:#8696a0">🔄 Nouveau code</a>`
-            : `<p style="color:#ff8a80;font-size:16px">${latestPairingCode ? `⚠️ Code expiré (il y a ${age}s)` : '⏳ Aucun code actif'}</p><a href="/pair?renew=1" style="display:inline-block;padding:14px 26px;font-size:16px;font-weight:bold;background:#00a884;color:#fff;text-decoration:none;border-radius:8px;margin-top:12px">🔄 Générer un nouveau code</a>`;
+        const body = (latestPairingCode && age <= 75)
+            ? `<div style="font-size:34px;font-weight:bold;letter-spacing:4px;color:#00a884;margin:15px">${latestPairingCode}</div><p>Il y a <b>${age}s</b> (valide ~60s)</p><button onclick="navigator.clipboard.writeText('${latestPairingCode}')" style="padding:12px 24px;font-size:16px;background:#00a884;color:#fff;border:0;border-radius:8px;margin:8px">📋 Copier</button><br><a href="/pair?renew=1" style="display:inline-block;margin-top:16px;color:#8696a0">🔄 Nouveau code</a>`
+            : `<p style="color:#ff8a80">${latestPairingCode ? `⚠️ Code expiré (${age}s)` : '⏳ Aucun code actif'}</p><a href="/pair?renew=1" style="display:inline-block;padding:14px 26px;font-size:16px;font-weight:bold;background:#00a884;color:#fff;text-decoration:none;border-radius:8px;margin-top:12px">🔄 Générer un nouveau code</a>`;
         return res.end(`<html><head><meta http-equiv="refresh" content="5"></head><body style="font-family:sans-serif;text-align:center;padding:30px;background:#0b141a;color:#e9edef"><h2>📱 Connexion WhatsApp GIM SNEY</h2>${body}</body></html>`);
     }
     if (req.url === '/qr') {
@@ -70,7 +69,7 @@ class CreatorMemoryEngine {
     constructor(dataDir = MEMORY_DB_DIR, phone = CREATOR_PHONE) {
         this.dataDir = dataDir; this.backupDir = path.join(dataDir, 'backups'); this.authorizedPhone = String(phone).replace(/\D/g, '');
         this.sqlitePath = path.join(dataDir, 'creator_memory.sqlite'); this.jsonPath = path.join(dataDir, 'creator_memory.json');
-        this.backend = 'json'; this.db = null; this.state = { persons: [], family_relations: [], events: [], projects: [], memories: [], memory_audit_log: [] };
+        this.backend = 'json'; this.db = null; this.state = { persons: [], projects: [], memories: [], memory_audit_log: [] };
         fs.mkdirSync(this.backupDir, { recursive: true });
         this.initStorage(); this.seedOfficialDossier();
     }
@@ -258,23 +257,23 @@ function analyzeUserRequest(q = "", media = null, hist = []) {
     if (!l || ['prono', 'pronostic', 'ticket', 'pari', 'cote', 'btts', '1x2', 'double chance', 'plus de', 'moins de', 'score', 'matchs du jour', 'ce soir', "aujourd'hui", ' vs ', ' contre '].some(k => l.includes(k))) return { intent: 'MATCH_ANALYSIS', thinkingLevel: 'high' };
     if (['mère', 'mere', 'père', 'pere', 'famille', 'frère', 'sœur', 'grand-père', "m'aimes", 'triste', 'heureux', 'dieu', 'bible'].some(k => l.includes(k))) return { intent: 'PERSONAL_SENSITIVE', thinkingLevel: 'medium' };
     if (['pourquoi', 'comment', 'explique', 'analyse', 'science', 'biologie', 'robot', 'ia', 'philosophie', 'univers', 'histoire', 'chimie', 'future lab', 'jarvis', 'image', 'photo', 'foto', 'logo'].some(k => l.includes(k)) || l.length > 85 || hist.length >= 4) return { intent: 'DEEP_REASONING', thinkingLevel: 'high' };
-    return { intent: 'SIMPLE_QUERY', thinkingLevel: 'low' };
+    return { intent: 'SIMPLE_QUERY', thinkingLevel: 'medium' };
 }
 
 function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const now = new Date(), date = now.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Africa/Lubumbashi' }), heure = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lubumbashi' });
     const isFollow = memCtx.geminiHistory.length > 0 && (memCtx.timeSinceLastSeen === "a l'instant" || memCtx.timeSinceLastSeen.includes('min'));
-    const greet = isFollow ? `Ne salue PAS a nouveau, reponds directement.` : uid.isCreator ? `Createur : ILUNGA MONGA DIEUDONNE (+${CREATOR_PHONE}). Salue brievement et chaleureusement puis reponds.` : `Interlocuteur : ${uid.displayName}. Salue brievement puis reponds.`;
+    const greet = isFollow ? `Ne salue PAS a nouveau, reponds directement.` : uid.isCreator ? `Createur : ILUNGA MONGA DIEUDONNE (+${CREATOR_PHONE}). Salue brievement avec chaleur et naturel puis reponds.` : `Interlocuteur : ${uid.displayName}. Salue brievement puis reponds.`;
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
-    const domain = analysis.intent === 'SIMPLE_QUERY' ? `QUESTION SIMPLE : 1 a 3 phrases directes.` : (analysis.intent === 'DEEP_REASONING' || analysis.intent === 'PERSONAL_SENSITIVE') ? `DEVELOPPEMENT APPROFONDI : clair, structure, distingue science etablie et foi.` : `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme (5 matchs), classement, absents, H2H via Google Search. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees 2026 manquantes).`;
-    return `Tu es GIM SNEY, assistant IA cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT : Comprends l'intention reelle, raisonne en silence, distingue *faits vérifiés*, *hypothèses* et *croyances*, reconnais tes incertitudes.\nTACT : Jamais "En tant qu'IA...", "dans ma base de données", "sujet sensible". Si Dieudonné demande si tu l'aimes : chaleur, loyauté et gratitude ❤️🚀. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance.\nVISION & IMAGES : Tu VOIS photos/captures/tickets (y compris la derniere image en memoire) et ECOUTES les vocaux. Pour envoyer/illustrer avec une image Internet (tous sujets), ajoute a la fin : [IMAGE_SEARCH: requete claire].\nSTYLE : Emojis colorés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • pour listes (jamais ### ni ** ni ---).\n${domain}`;
+    const domain = analysis.intent === 'SIMPLE_QUERY' ? `QUESTION COURTE : reponds naturellement et precisement (verifie toute date/chiffre via Google Search).` : (analysis.intent === 'DEEP_REASONING' || analysis.intent === 'PERSONAL_SENSITIVE') ? `DEVELOPPEMENT APPROFONDI : clair, intelligent, structure, distingue science etablie et foi.` : `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme (5 matchs), classement, absents, H2H via Google Search. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees 2026 manquantes).`;
+    return `Tu es GIM SNEY, assistant intelligent et analytique cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT & PRECISION : Comprends l'intention reelle, raisonne logiquement en silence, utilise Google Search avant de citer N'IMPORTE QUELLE date de naissance, chiffre, club ou match (ne devine jamais une annee de memoire !), distingue *faits vérifiés*, *hypothèses* et *croyances*.\nTACT : Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible". Si Dieudonné demande si tu l'aimes : chaleur, loyauté et gratitude ❤️🚀. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance.\nVISION & IMAGES : Tu VOIS photos/captures/tickets (y compris la derniere image en memoire) et ECOUTES les vocaux. Pour envoyer/illustrer avec une image Internet (tous sujets), ajoute a la fin : [IMAGE_SEARCH: requete claire].\nSTYLE : Emojis colorés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • pour listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
     const g3 = model.includes('gemini-3'), cfg = { maxOutputTokens: 4096 };
     if (!g3) cfg.temperature = 0.3;
-    if (allowThink) cfg.thinkingConfig = g3 ? { thinkingLevel: level || 'medium' } : { thinkingBudget: level === 'high' ? 2048 : level === 'medium' ? 1024 : 512 };
+    if (allowThink) cfg.thinkingConfig = g3 ? { thinkingLevel: level || 'medium' } : { thinkingBudget: level === 'high' ? 2048 : 1024 };
     return cfg;
 }
 
@@ -337,9 +336,7 @@ async function startBot() {
                 if (code === DisconnectReason.loggedOut) {
                     latestPairingCode = null; latestPairingTime = 0;
                     try { fs.rmSync('session_auth', { recursive: true, force: true }); } catch (_) {}
-                } else {
-                    scheduleBotStart(3000);
-                }
+                } else scheduleBotStart(3000);
             }
         });
         sock.ev.on('creds.update', saveCreds);
