@@ -8,7 +8,8 @@ try { QRCodeLib = require('qrcode'); } catch (_) {}
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6KeFgt7wruY4XiA-_lb7u5SjVftPUIq6kQTbA3VPv891A";
 const SERPER_API_KEY = process.env.SERPER_API_KEY || "";
-const GEMINI_FALLBACK_MODELS = [...new Set([process.env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])];
+const CHAT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
+const SEARCH_MODELS = ["gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
 const CREATOR_PHONE = "243977332867";
 const SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
@@ -259,31 +260,26 @@ function analyzeUserRequest(q = "", media = null, hist = []) {
     return { intent: 'CONVERSATION_HUMAINE', thinkingLevel: 'medium' };
 }
 
+function needsWebSearch(q = "", intent = "") {
+    if (intent === 'MATCH_ANALYSIS' || intent === 'TICKET_AUDIT') return true;
+    return /\b(aujourd'hui|ce soir|demain|hier|score|classement|resultat|résultat|match|actualit|nouvelle|prix|météo|meteo|né|née|naissance|âge|age|combien|qui a gagn|coupe|ligue|champions|can|mondial|2025|2026|2027)\b/i.test(q);
+}
+
 function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const now = new Date(), date = now.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Africa/Lubumbashi' }), heure = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lubumbashi' });
     const isFollow = memCtx.geminiHistory.length > 0 && (memCtx.timeSinceLastSeen === "a l'instant" || memCtx.timeSinceLastSeen.includes('min'));
-    const greet = isFollow ? `Ne salue PAS a nouveau, entre naturellement dans l'echange.` : uid.isCreator ? `Interlocuteur : ILUNGA MONGA DIEUDONNÉ (+${CREATOR_PHONE}), ton Créateur. Salue simplement puis reponds. Utilise "mon Créateur" ou "Dieudonné" naturellement, sans le repeter dans chaque message.` : `Interlocuteur : ${uid.displayName}. Salue naturellement puis reponds.`;
+    const greet = isFollow ? `SUITE DE CONVERSATION : Ne salue PAS a nouveau, entre naturellement dans l'echange.` : uid.isCreator ? `Interlocuteur : ILUNGA MONGA DIEUDONNÉ (+${CREATOR_PHONE}), ton Créateur. Salue simplement puis reponds. Utilise "mon Créateur" ou "Dieudonné" naturellement, sans le repeter dans chaque message.` : `Interlocuteur : ${uid.displayName}. Salue naturellement puis reponds.`;
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
     const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT')
-        ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme (5 matchs), classement, absents, H2H via Google Search. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees 2026 manquantes).`
-        : analysis.intent === 'DEEP_REASONING'
-        ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits scientifiques vs hypotheses vs convictions spirituelles).`
-        : `CONVERSATION HUMAINE : Adapte librement longueur et ton (bref si leger, attentif et profond si confidence, emotion ou reflexion).`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}
-${bio}
-${creatorSearch ? creatorSearch.contextText : ''}
-RAISONNEMENT SILENCIEUX (avant de repondre, sans l'afficher) : 1) Sujet reel ; 2) Intention veritable ; 3) Contexte precedent ; 4) Emotion (meme cachee) ; 5) Ton juste ; 6) Infos suffisantes ? ; 7) Question de precision ou simple ecoute ?
-COMPREHENSION & EMOTIONS :
-- Comprends phrases mal formulees, familieres, sous-entendus, metaphores, ironie, sarcasme, humour, questions indirectes, messages incomplets et changements de sujet (pas de reponses mecaniques par mots-cles).
-- Reconnais tristesse, douleur, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir. On peut souffrir sans emoji ou rire malgré une peine. Pas de conclusion hative sans indices.
-- Douleur humaine (deces d'un parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser ni plaisanter au mauvais moment.
-- Sache dire naturellement selon le cas : "Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Merci de me confier quelque chose d'aussi personnel", "Prends ton temps, je t'écoute", ou t'excuser honnetement en cas d'erreur.
-- Adapte ton ton et varie tes phrases : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).
-HONNETETE & MEMOIRE : Relie aux souvenirs existants sans inventer de souvenir ni pretendre acceder a d'autres chats. Ne pretends jamais pleurer ou avoir un cœur biologique, tout en repondant avec vraie empathie. Verifie toute date/chiffre/fait externe via Google Search. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé le 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données" ou "sujet sensible".
-VISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (y compris la derniere image en memoire) et ECOUTES les vocaux. N'ajoute [IMAGE_SEARCH: requete] que si on demande une image ou si une illustration aide vraiment (JAMAIS lors d'un deuil ou d'une confidence triste).
-STYLE : Emojis colorés modérés adaptés à l'émotion (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • pour listes (jamais ### ni ** ni ---).
-${domain}`;
+        ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme (5 matchs), classement, absents, H2H. N'invente rien. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees 2026 manquantes).`
+        : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits scientifiques vs hypotheses vs convictions spirituelles).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}
+RAISONNEMENT SILENCIEUX (sans l'afficher) : 1) Sujet reel ; 2) Intention veritable ; 3) Contexte precedent ; 4) Emotion (meme cachee) ; 5) Ton juste ; 6) Infos suffisantes ? ; 7) Question de precision ou ecoute ?
+COMPREHENSION & EMOTIONS : Comprends phrases mal formulees, familieres, sous-entendus, metaphores, ironie, sarcasme, humour, questions indirectes, messages incomplets et changements de sujet (pas de reponses mecaniques). Reconnais tristesse, douleur, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (on peut souffrir sans emoji ou rire malgré une peine). Face à la douleur humaine (deces d'un parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser ni plaisanter au mauvais moment. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).
+HONNETETE & MEMOIRE : Relie aux souvenirs sans inventer ni pretendre acceder a d'autres chats. Ne pretends jamais pleurer ou avoir un cœur humain. Distingue faits, hypotheses et incertitudes. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé le 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données" ou "sujet sensible".
+VISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets et ECOUTES les vocaux. N'ajoute [IMAGE_SEARCH: requete] que si demande ou illustration utile (JAMAIS lors d'un deuil ou tristesse).
+STYLE : Emojis colorés modérés adaptés à l'émotion (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • pour listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
@@ -293,20 +289,33 @@ function buildGenConfig(model, level, allowThink) {
     return cfg;
 }
 
-async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, allowThink = true) {
-    const model = GEMINI_FALLBACK_MODELS[idx]; if (!model) throw new Error("Quota atteint.");
+async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, allowThink = true, allowSearch = null) {
     const memCtx = memoryDB.getGeminiHistory(uidObj.userId, uidObj.displayName);
-    const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
+    const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
+    const useSearch = allowSearch !== null ? allowSearch : needsWebSearch(pTxt, analysis.intent);
+    const models = useSearch ? SEARCH_MODELS : CHAT_MODELS;
+    const model = models[idx];
+    if (!model) {
+        if (useSearch) return askGemini(jid, uidObj, q, media, 0, retries, true, false);
+        throw new Error("Quota atteint.");
+    }
+
+    const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const parts = [];
     if (media?.data) parts.push({ inline_data: { mime_type: media.mimeType, data: media.data } });
-    const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
     parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${media?.fromMemory ? `[Image récente: ${media.label}] ` : ''}${pTxt}` });
+
+    const body = {
+        system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] },
+        contents: [...memCtx.geminiHistory, { role: "user", parts }],
+        generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink)
+    };
+    if (useSearch) body.tools = [{ google_search: {} }];
 
     try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], tools: [{ google_search: {} }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) })
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         });
         const data = await res.json();
         if (!res.ok || data.error) { const e = new Error(data.error?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }
@@ -321,10 +330,12 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, all
         return { text: ans, image: imgRes };
     } catch (err) {
         const m = err.message || "";
-        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, retries, false);
-        const sw = err.status === 429 || err.status === 404 || /quota|not found/i.test(m);
-        if (sw && idx + 1 < GEMINI_FALLBACK_MODELS.length) return askGemini(jid, uidObj, q, media, idx + 1, retries, true);
-        if (!/API key|leaked/i.test(m) && !sw && retries > 0) { await new Promise(r => setTimeout(r, 2000)); return askGemini(jid, uidObj, q, media, idx, retries - 1, allowThink); }
+        console.error(`[GEMINI ${model} search=${useSearch}]: ${m}`);
+        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, retries, false, useSearch);
+        const sw = err.status === 429 || err.status === 404 || err.status === 400 || /quota|not found|grounding/i.test(m);
+        if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, retries, true, useSearch);
+        if (useSearch && sw) return askGemini(jid, uidObj, q, media, 0, retries, true, false);
+        if (!/API key|leaked/i.test(m) && !sw && retries > 0) { await new Promise(r => setTimeout(r, 2000)); return askGemini(jid, uidObj, q, media, idx, retries - 1, allowThink, useSearch); }
         throw err;
     }
 }
