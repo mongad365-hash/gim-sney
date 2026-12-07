@@ -33,12 +33,12 @@ http.createServer(async (req, res) => {
     if (req.url === '/diag') {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
         if (!API_KEYS.length) return res.end('❌ GEMINI_API_KEY absente dans Render -> Environment !');
-        const info = [`Clés configurées: ${API_KEYS.length}`, `WhatsApp connecté: ${isWaConnected}`];
+        const info = [`Clés: ${API_KEYS.length}`, `WhatsApp: ${isWaConnected}`, `Visages: ${listFaces().length}`];
         for (const m of ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemma-4-31b-it"]) {
             try {
                 const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${API_KEYS[0]}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Dis OK' }] }], generationConfig: { maxOutputTokens: 20 } }), signal: AbortSignal.timeout(10000) });
                 const d = await r.json();
-                info.push(r.ok ? `✅ ${m}: HTTP 200 OK` : `❌ ${m}: HTTP ${r.status} -> ${d.error?.message || 'Erreur'}`);
+                info.push(r.ok ? `✅ ${m}: 200 OK` : `❌ ${m}: ${r.status} -> ${d.error?.message || 'Err'}`);
             } catch (e) { info.push(`❌ ${m}: ${e.message}`); }
         }
         return res.end(info.join('\n'));
@@ -65,7 +65,7 @@ http.createServer(async (req, res) => {
 setInterval(() => { fetch(SELF_URL).catch(() => {}); }, 600000);
 
 // ==========================================
-// COFFRE PHOTO PRIVE PAR UTILISATEUR (DISQUE)
+// COFFRE PHOTO & ALBUM VISAGES FAMILLE
 // ==========================================
 function rememberUserImage(uid, mime, buf, label = '') { if (uid && buf) { lastUserImages.set(uid, { kind: 'image', mimeType: mime, data: buf.toString('base64'), label, ts: Date.now() }); if (lastUserImages.size > 100) lastUserImages.delete(lastUserImages.keys().next().value); } }
 function getRecentUserImage(uid) { const it = lastUserImages.get(uid); if (!it || Date.now() - it.ts > 1800000) { lastUserImages.delete(uid); return null; } return it; }
@@ -84,30 +84,23 @@ function saveUserPhoto(uid, mime, buf, label = '') {
         fs.writeFileSync(mp, JSON.stringify(list));
     } catch (_) {}
 }
-
 function tagLatestUserPhoto(uid, note = '') {
     try {
-        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
-        if (!fs.existsSync(mp)) return;
-        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || [];
-        if (!list.length) return;
+        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json'); if (!fs.existsSync(mp)) return;
+        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; if (!list.length) return;
         list[list.length - 1].label = `${list[list.length - 1].label || ''} | ${note}`.slice(0, 220);
         fs.writeFileSync(mp, JSON.stringify(list));
     } catch (_) {}
 }
-
 function recallUserPhoto(uid, query = '') {
     try {
-        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
-        if (!fs.existsSync(mp)) return null;
-        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || [];
-        if (!list.length) return null;
-        const q = query.toLowerCase();
-        let chosen = list[list.length - 1];
+        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json'); if (!fs.existsSync(mp)) return null;
+        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; if (!list.length) return null;
+        const q = query.toLowerCase(); let chosen = list[list.length - 1];
         if (/\b(avant[- ]?derni[eè]re|pr[eé]c[eé]dente)\b/i.test(q) && list.length >= 2) chosen = list[list.length - 2];
-        else if (/\b(premi[eè]re|plus ancienne|tout d[eé]but)\b/i.test(q)) chosen = list[0];
+        else if (/\b(premi[eè]re|plus ancienne)\b/i.test(q)) chosen = list[0];
         else {
-            const toks = q.split(/[^a-z0-9àâéèêëîïôöùûüç]+/i).filter(t => t.length >= 3 && !/photo|image|capture|montre|envoie|renvoie|celle|tout|heure|avant|moi|que|t'ai|envoye|envoy/.test(t));
+            const toks = q.split(/[^a-z0-9àâéèêëîïôöùûüç]+/i).filter(t => t.length >= 3 && !/photo|image|capture|montre|envoie|renvoie|celle|tout|heure|avant|moi|que|t'ai|envoy/.test(t));
             if (toks.length) { const m = [...list].reverse().find(it => toks.some(t => (it.label || '').toLowerCase().includes(t))); if (m) chosen = m; }
         }
         const fp = path.join(d, chosen.file); if (!fs.existsSync(fp)) return null;
@@ -115,8 +108,46 @@ function recallUserPhoto(uid, query = '') {
     } catch (_) { return null; }
 }
 
+function getFacesDir() { const d = path.join(MEMORY_DB_DIR, 'faces'); fs.mkdirSync(d, { recursive: true }); return d; }
+function saveFace(name, mime, buf) {
+    if (!name || !buf) return false;
+    try {
+        const d = getFacesDir(), mp = path.join(d, 'faces.json'), cleanName = name.trim();
+        let list = []; if (fs.existsSync(mp)) { try { list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; } catch (_) {} }
+        const slug = cleanName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_');
+        const ext = mime.includes('png') ? 'png' : 'jpg', fn = `face_${slug}.${ext}`;
+        fs.writeFileSync(path.join(d, fn), buf);
+        list = list.filter(f => f.slug !== slug);
+        list.push({ slug, name: cleanName, file: fn, mimeType: mime, ts: Date.now() });
+        if (list.length > 8) list = list.slice(-8);
+        fs.writeFileSync(mp, JSON.stringify(list));
+        return true;
+    } catch (_) { return false; }
+}
+function listFaces() {
+    try {
+        const d = getFacesDir(), mp = path.join(d, 'faces.json'); if (!fs.existsSync(mp)) return [];
+        return (JSON.parse(fs.readFileSync(mp, 'utf8')) || []).map(f => { const fp = path.join(d, f.file); return fs.existsSync(fp) ? { ...f, buffer: fs.readFileSync(fp) } : null; }).filter(Boolean);
+    } catch (_) { return []; }
+}
+function findFaceByQuery(q = '') {
+    const faces = listFaces(); if (!faces.length) return null;
+    const norm = q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const aliases = [['melanie', 'soeur', 'jacqueline'], ['odilon', 'frere', 'mbuya'], ['dieudonne', 'moi', 'createur'], ['christine', 'mulimbi', 'deuxieme mere'], ['fatuma', 'nyota', 'mere biologique']];
+    for (const f of faces) {
+        const fn = f.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (fn.split(/\s+/).some(w => w.length >= 3 && norm.includes(w))) return f;
+        for (const grp of aliases) { if (grp.some(k => fn.includes(k)) && grp.some(k => norm.includes(k))) return f; }
+    }
+    return null;
+}
+
 function isRecallOwnPhotoRequest(q = "") {
     return /\b((que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy).*(photo|image|capture)|(photo|image|capture).*(que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy|d'avant|tout [aà] l'heure)|renvoie[- ]?(moi )?(la |ma )?(photo|image|capture)|ma (derni[eè]re |premi[eè]re |avant[- ]?derni[eè]re )(photo|image|capture))\b/i.test(q);
+}
+function isPrivatePhotoLookup(q = "") {
+    if (isRecallOwnPhotoRequest(q)) return true;
+    return /\b(sa photo|mon visage|ma photo|(photo|image) de (moi|ma s[œo]ur|mon fr[eè]re|ma m[eè]re|mon p[eè]re|m[eé]lanie|odilon|christine|fatuma|mariam|ma famille))\b/i.test(q);
 }
 
 class CreatorMemoryEngine {
@@ -147,12 +178,12 @@ class CreatorMemoryEngine {
     seed() {
         const pc = ['id', 'full_name', 'role', 'info', 'conf', 'sensitive', 'updated_at'];
         [
-            { id: 'dieudonne', full_name: 'ILUNGA MONGA DIEUDONNÉ', role: 'Créateur', info: 'RDC, Fungurume (Lualaba). 6e secondaire scientifique. Calme, silencieux, réservé, réfléchi, aime endroits tranquilles, parle lentement. Philosophie, silence, beauté, Dieu Créateur, Bible, science/spiritualité. Spécialité univ. non choisie. WhatsApp:+243977332867.', conf: 'confirmee', sensitive: 0 },
+            { id: 'dieudonne', full_name: 'ILUNGA MONGA DIEUDONNÉ', role: 'Créateur', info: 'RDC, Fungurume (Lualaba). 6e secondaire scientifique. Calme, silencieux, réservé, réfléchi, parle lentement. Philosophie, silence, beauté, Dieu Créateur, Bible, science/spiritualité. Spécialité univ. non choisie. WhatsApp:+243977332867.', conf: 'confirmee', sensitive: 0 },
             { id: 'fatuma', full_name: 'ILUNGA NYOTA FATUMA', role: 'Mère biologique', info: 'Née le 13 décembre 1977 (13/12/1977). Discrétion sur l’enfance.', conf: 'confirmee', sensitive: 0 },
             { id: 'leon', full_name: 'ILUNGA MONGA LÉON', role: 'Père (décédé)', info: 'Né 8 mai 1966, décédé 23 janvier 2025. Kikamba (Kongolo, Tanganyika). Agronome et médecin. Haut-Katanga.', conf: 'declaree', sensitive: 0 },
             { id: 'eaudilake', full_name: 'ILUNGA EAUDILAKE', role: 'Grand-père paternel', info: '98 ans déclarés. Kikamba, Kaseya (Kongolo). 7 enfants: ILUNGA MONGA LÉON, ILUNGA PAUL, ILUNGA KAZADI, ILUNGA POULIE, ILUNGA MAWA, ILUNGA JULLE, ILUNGA BERNARD.', conf: 'declaree', sensitive: 0 },
-            { id: 'christine', full_name: 'MULIMBI CHRISTINE', role: 'Deuxième mère', info: '2e épouse d’ILUNGA MONGA LÉON. Rôle maternel depuis 2012. Vit à Lubumbashi avec ses enfants après le décès.', conf: 'confirmee', sensitive: 0 },
-            { id: 'melanie', full_name: 'ILUNGA MÉLANIE JACQUELINE', role: 'Sœur', info: 'Sœur de Dieudonné.', conf: 'declaree', sensitive: 0 },
+            { id: 'christine', full_name: 'MULIMBI CHRISTINE', role: 'Deuxième mère', info: '2e épouse d’ILUNGA MONGA LÉON. Rôle maternel précieux depuis 2012. Vit à Lubumbashi avec ses enfants après le décès.', conf: 'confirmee', sensitive: 0 },
+            { id: 'melanie', full_name: 'ILUNGA MÉLANIE JACQUELINE', role: 'Sœur', info: 'Grande sœur de Dieudonné.', conf: 'declaree', sensitive: 0 },
             { id: 'odilon', full_name: 'ILUNGA MBUYA ODILON', role: 'Frère', info: 'Frère de Dieudonné.', conf: 'declaree', sensitive: 0 },
             { id: 'mariam', full_name: 'MARIAM', role: 'Famille (lien à préciser)', info: 'Vit avec sa mère à Kongolo.', conf: 'declaree', sensitive: 0 }
         ].forEach(p => this.upsert('persons', p, pc));
@@ -193,7 +224,7 @@ class CreatorMemoryEngine {
         const ms = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM memories WHERE sensitive=0`).all() : this.state.memories.filter(m => !m.sensitive);
         return { authorized: true, contextText: [`[CREATEUR +${this.authorizedPhone}]`, ...ps.map(p => `- ${p.full_name} (${p.role}): ${p.info}`), ...prs.map(pr => `- ${pr.name}: ${pr.vision}`), ...ms.slice(-10).map(m => `- [${m.id}|${m.category}] ${m.information}`)].join('\n') };
     }
-    getStatsSummary() { return `${this.backend.toUpperCase()} | Personnes: ${(this.backend === 'sqlite' ? this.db.prepare(`SELECT COUNT(*) c FROM persons`).get().c : this.state.persons.length)}`; }
+    getStatsSummary() { return `${this.backend.toUpperCase()} | Personnes: ${(this.backend === 'sqlite' ? this.db.prepare(`SELECT COUNT(*) c FROM persons`).get().c : this.state.persons.length)} | Visages: ${listFaces().length}`; }
 }
 
 function formatTimeAgo(iso) { if (!iso) return "premier echange"; const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000); if (m < 2) return "a l'instant"; if (m < 60) return `il y a ${m}m`; const h = Math.floor(m / 60); return h < 24 ? `il y a ${h}h` : `il y a ${Math.floor(h / 24)}j`; }
@@ -240,7 +271,7 @@ async function fetchBestWebImage(q) {
     return null;
 }
 function extractFallbackImageQuery(q = "") {
-    if (isRecallOwnPhotoRequest(q) || !/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche)\b/i.test(q)) return null;
+    if (isPrivatePhotoLookup(q) || !/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche)\b/i.test(q)) return null;
     const c = q.replace(/^(peux[- ]tu |tu peux |stp )?(me |m')?(envoyer|envoie|montrer|montre|trouver|trouve|chercher|cherche|donner|donne|afficher|affiche)[- ]?(moi )?(une |un |des |la |le |l'|les )?(belle |jolie |vraie )?(image|photo|foto|picture|pic|illustration)(s)?( de | d'| du | des | sur )?/i, '').replace(/[?!.]+$/g, '').trim();
     return c.length >= 2 ? c : null;
 }
@@ -258,7 +289,7 @@ async function resolveUserIdentity(msg, sock) {
     return { userId: ph || (lid ? `lid_${lid}` : 'unknown'), phone: ph || null, isCreator: isC, displayName: msg?.pushName || (isC ? "Boss Dieudonne" : "Frerot") };
 }
 function unwrapMsg(m) { return !m ? null : m.ephemeralMessage?.message ? unwrapMsg(m.ephemeralMessage.message) : m.viewOnceMessage?.message ? unwrapMsg(m.viewOnceMessage.message) : m.viewOnceMessageV2?.message ? unwrapMsg(m.viewOnceMessageV2.message) : m.documentWithCaptionMessage?.message ? unwrapMsg(m.documentWithCaptionMessage.message) : m; }
-function fmtWA(t = "") { return t.replace(/\[IMAGE_SEARCH\s*:[^\]]*\]/gi, '').replace(/^.*?(Je vais (maintenant )?(chercher|vérifier|verifier|analyser|scanner)[^\n]*\n+)/gim, '').replace(/^\s*\*\s+/gm, '• ').replace(/^#{1,6}\s*(.+)$/gm, (_, x) => `*${x.replace(/\*/g, '').trim()}*`).replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^\s*---+\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim(); }
+function fmtWA(t = "") { return t.replace(/\[(IMAGE_SEARCH|SAVE_FACE)\s*:[^\]]*\]/gi, '').replace(/^.*?(Je vais (maintenant )?(chercher|vérifier|verifier|analyser|scanner)[^\n]*\n+)/gim, '').replace(/^\s*\*\s+/gm, '• ').replace(/^#{1,6}\s*(.+)$/gm, (_, x) => `*${x.replace(/\*/g, '').trim()}*`).replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^\s*---+\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim(); }
 async function getBuf(m, type = 'image') { try { const s = await downloadContentFromMessage(m, type); let b = Buffer.from([]); for await (const c of s) b = Buffer.concat([b, c]); return b; } catch (_) { return null; } }
 async function sendTracked(sock, jid, c, o = {}) { const s = await sock.sendMessage(jid, c, o); if (s?.key?.id) { botSentIds.add(s.key.id); if (botSentIds.size > 500) botSentIds.delete(botSentIds.values().next().value); } return s; }
 
@@ -271,7 +302,7 @@ function analyzeUserRequest(q = "", media = null, hist = []) {
     return { intent: 'CONVERSATION_HUMAINE', thinkingLevel: 'medium' };
 }
 function needsWebSearch(q = "", intent = "") {
-    if (isRecallOwnPhotoRequest(q)) return false;
+    if (isPrivatePhotoLookup(q)) return false;
     if (intent === 'MATCH_ANALYSIS' || intent === 'TICKET_AUDIT') return true;
     return /\b(aujourd'hui|ce soir|demain|hier|score|classement|resultat|résultat|match|actualit|nouvelle|prix|météo|meteo|né|née|naissance|âge|age|combien|qui a gagn|coupe|ligue|champions|can|mondial|2025|2026|2027)\b/i.test(q);
 }
@@ -283,7 +314,7 @@ function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
     const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme, classement, absents, H2H. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (et les photos passees du meme utilisateur) et ECOUTES vocaux. Si le proprietaire demande de revoir sa propre photo deja envoyee, montre-la lui volontiers sans refuser (et sans [IMAGE_SEARCH: ...]). N'ajoute [IMAGE_SEARCH: requete] que pour chercher une NOUVELLE image sur Internet (si Pinterest demande, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VISAGES FAMILLE & IMAGES : Tu VOIS photos/captures/tickets et ECOUTES vocaux. Si des visages de reference sont joints, compare la nouvelle photo avec eux pour reconnaitre la personne (sinon dis honnetement que tu ne la reconnais pas). Si Dieudonné te dit qui est sur sa derniere photo, ajoute [SAVE_FACE: Nom Complet]. Si on demande la photo d'un proche ou une photo deja envoyee et que [AUCUNE_PHOTO_ENREGISTREE] est indique, dis honnetement que tu ne l'as pas encore en album (propose "!visage Nom") et N'EMETS JAMAIS [IMAGE_SEARCH: ...]. N'ajoute [IMAGE_SEARCH: requete] que pour chercher une image Internet publique (si Pinterest, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
@@ -297,11 +328,11 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
     if (!API_KEYS.length) throw new Error("Clé GEMINI_API_KEY absente dans Render -> Environment.");
     const memCtx = memoryDB.getGeminiHistory(uidObj.userId, uidObj.displayName);
     const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
-    const isRecall = !media && isRecallOwnPhotoRequest(pTxt);
+    const isPrivLookup = !media && isPrivatePhotoLookup(pTxt);
     let recalledPhoto = null;
-    if (isRecall) {
-        recalledPhoto = recallUserPhoto(uidObj.userId, pTxt);
-        if (recalledPhoto) media = { kind: 'image', mimeType: recalledPhoto.mimeType, data: recalledPhoto.buffer.toString('base64'), fromMemory: true, label: recalledPhoto.label };
+    if (isPrivLookup) {
+        recalledPhoto = (uidObj.isCreator ? findFaceByQuery(pTxt) : null) || recallUserPhoto(uidObj.userId, pTxt);
+        if (recalledPhoto) media = { kind: 'image', mimeType: recalledPhoto.mimeType, data: recalledPhoto.buffer.toString('base64'), fromMemory: true, label: recalledPhoto.label || recalledPhoto.name };
     }
 
     const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
@@ -315,8 +346,14 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
 
     const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const parts = [];
+    if (media?.kind === 'image' && !media.fromMemory && uidObj.isCreator) {
+        for (const f of listFaces().slice(-4)) {
+            parts.push({ text: `[VISAGE CONNU : ${f.name}]` }, { inline_data: { mime_type: f.mimeType, data: f.buffer.toString('base64') } });
+        }
+        if (listFaces().length) parts.push({ text: `[NOUVELLE PHOTO A ANALYSER CI-DESSOUS]` });
+    }
     if (media?.data) parts.push({ inline_data: { mime_type: media.mimeType, data: media.data } });
-    const prefix = isRecall ? (recalledPhoto ? `[Photo retrouvée dans le coffre de ${uidObj.displayName}] ` : `[AUCUNE_PHOTO_ENREGISTREE pour ${uidObj.displayName}] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : '');
+    const prefix = isPrivLookup ? (recalledPhoto ? `[Photo retrouvée dans l'album privé : ${recalledPhoto.name || recalledPhoto.label || 'photo'}] ` : `[AUCUNE_PHOTO_ENREGISTREE] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : '');
     parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${prefix}${pTxt}` });
 
     const body = { system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) };
@@ -328,25 +365,25 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
         if (!res.ok || data.error) { const e = new Error(data.error?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }
         const raw = data.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string')?.map(p => p.text)?.join("")?.trim();
         if (!raw) throw new Error("Reponse vide.");
-        const ans = fmtWA(raw);
 
+        const saveFaceM = raw.match(/\[SAVE_FACE\s*:([^\]]+)\]/i);
+        if (saveFaceM && uidObj.isCreator) { const latest = recallUserPhoto(uidObj.userId, ''); if (latest) saveFace(saveFaceM[1].trim(), latest.mimeType, latest.buffer); }
+
+        const ans = fmtWA(raw);
         let imgRes = null;
         if (recalledPhoto) {
             imgRes = { buffer: recalledPhoto.buffer, mimeType: recalledPhoto.mimeType };
-        } else if (!isRecall) {
+        } else if (!isPrivLookup) {
             const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i), imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt) : null);
             if (imgQ) { imgRes = await fetchBestWebImage(imgQ); if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ); }
         }
         if (media?.kind === 'image' && !media.fromMemory) tagLatestUserPhoto(uidObj.userId, `${pTxt} | ${ans.slice(0, 120)}`);
 
-        memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, imgRes ? `${ans}\n[Image envoyée]` : ans, analysis.intent);
+        memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, ans, analysis.intent);
         return { text: ans, image: imgRes };
     } catch (err) {
         const m = err.message || ""; console.error(`[GEMINI ${model} k=${keyIdx} search=${useSearch}]: ${m}`);
-        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) {
-            if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch);
-            throw err;
-        }
+        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) { if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch); throw err; }
         if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, keyIdx, retries, false, useSearch);
         const sw = [400, 404, 429, 500, 503].includes(err.status) || err.name === 'TimeoutError' || /quota|not found|grounding|demand|timeout|aborted|unavailable/i.test(m);
         if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, keyIdx, retries, true, useSearch);
@@ -393,11 +430,25 @@ async function startBot() {
                 const docImg = (content.documentMessage?.mimetype?.startsWith('image/') ? content.documentMessage : null) || (quoted?.documentMessage?.mimetype?.startsWith('image/') ? quoted.documentMessage : null);
                 const text = (content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.documentMessage?.caption || "").trim(), lower = text.toLowerCase();
 
+                const isFaceCmd = lower.startsWith('!visage');
                 const isMemCmd = lower.startsWith('!memo') || lower.startsWith('!corrige') || lower.startsWith('!supprime') || lower === '!memostats';
-                const isCmd = isMemCmd || lower.startsWith('!gim') || lower.startsWith('!prono') || lower.startsWith('pronostic') || lower.startsWith('/predict') || lower.includes('gimsney') || lower === 'football' || lower === '!reset' || lower === 'gimsney reset';
+                const isCmd = isFaceCmd || isMemCmd || lower.startsWith('!gim') || lower.startsWith('!prono') || lower.startsWith('pronostic') || lower.startsWith('/predict') || lower.includes('gimsney') || lower === 'football' || lower === '!reset' || lower === 'gimsney reset';
                 if (!isCmd && !isReply) continue;
 
                 const uidObj = await resolveUserIdentity(msg, sock);
+                const tImg = img || docImg;
+                if (isFaceCmd) {
+                    if (!uidObj.isCreator) { await sendTracked(sock, sender, { text: "🔒 Réservé au Créateur." }, { quoted: msg }); continue; }
+                    const faceName = text.slice(7).trim();
+                    if (!faceName) { await sendTracked(sock, sender, { text: "Envoie ou réponds à une photo avec : *!visage Nom Complet*" }, { quoted: msg }); continue; }
+                    let fBuf = null, fMime = 'image/jpeg';
+                    if (tImg) { fBuf = await getBuf(tImg, img ? 'image' : 'document'); fMime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); }
+                    else { const latest = recallUserPhoto(uidObj.userId, ''); if (latest) { fBuf = latest.buffer; fMime = latest.mimeType; } }
+                    if (!fBuf) { await sendTracked(sock, sender, { text: "⚠️ Joins ou cite une photo avec *!visage " + faceName + "*" }, { quoted: msg }); continue; }
+                    saveFace(faceName, fMime, fBuf);
+                    await sendTracked(sock, sender, { text: `✅ Visage enregistré dans l'album privé pour *${faceName}* ! 📸✨` }, { quoted: msg });
+                    continue;
+                }
                 if (isMemCmd && creatorDB) {
                     if (!uidObj.isCreator) { await sendTracked(sock, sender, { text: "🔒 Réservé au Créateur." }, { quoted: msg }); continue; }
                     if (lower === '!memostats') { const b = creatorDB.createBackup(); await sendTracked(sock, sender, { text: `📊 ${creatorDB.getStatsSummary()}\n💾 ${path.basename(b)}` }, { quoted: msg }); continue; }
@@ -409,10 +460,9 @@ async function startBot() {
 
                 const q = text.replace(/^(!gim|!prono|\/predict|pronostic|gimsney)\s*/i, '').trim();
                 let media = null;
-                const tImg = img || docImg;
                 if (tImg) { const buf = await getBuf(tImg, img ? 'image' : 'document'); if (buf) { const mime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); saveUserPhoto(uidObj.userId, mime, buf, q || 'image utilisateur'); media = { kind: 'image', mimeType: mime, data: buf.toString('base64') }; } }
                 else if (audioMsg) { const buf = await getBuf(audioMsg, 'audio'); if (buf) media = { kind: 'audio', mimeType: (audioMsg.mimetype || 'audio/ogg').split(';')[0].trim(), data: buf.toString('base64') }; }
-                else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q) && !isRecallOwnPhotoRequest(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
+                else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q) && !isPrivatePhotoLookup(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
 
                 const finalQ = q || (media ? "" : "Cherche les vrais matchs d'aujourd'hui et propose une analyse complete avec pronostics.");
                 try {
