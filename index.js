@@ -64,8 +64,60 @@ http.createServer(async (req, res) => {
 }).listen(PORT, () => console.log(`[HTTP] Port ${PORT} | CLES=${API_KEYS.length}`));
 setInterval(() => { fetch(SELF_URL).catch(() => {}); }, 600000);
 
+// ==========================================
+// COFFRE PHOTO PRIVE PAR UTILISATEUR (DISQUE)
+// ==========================================
 function rememberUserImage(uid, mime, buf, label = '') { if (uid && buf) { lastUserImages.set(uid, { kind: 'image', mimeType: mime, data: buf.toString('base64'), label, ts: Date.now() }); if (lastUserImages.size > 100) lastUserImages.delete(lastUserImages.keys().next().value); } }
 function getRecentUserImage(uid) { const it = lastUserImages.get(uid); if (!it || Date.now() - it.ts > 1800000) { lastUserImages.delete(uid); return null; } return it; }
+function getPhotoDir(uid) { const d = path.join(MEMORY_DB_DIR, `photos_${String(uid || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_')}`); fs.mkdirSync(d, { recursive: true }); return d; }
+
+function saveUserPhoto(uid, mime, buf, label = '') {
+    if (!uid || !buf) return;
+    rememberUserImage(uid, mime, buf, label);
+    try {
+        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
+        let list = []; if (fs.existsSync(mp)) { try { list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; } catch (_) {} }
+        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg', fn = `img_${Date.now()}.${ext}`;
+        fs.writeFileSync(path.join(d, fn), buf);
+        list.push({ file: fn, mimeType: mime, label: String(label || '').slice(0, 180), ts: Date.now() });
+        while (list.length > 5) { const old = list.shift(); try { fs.unlinkSync(path.join(d, old.file)); } catch (_) {} }
+        fs.writeFileSync(mp, JSON.stringify(list));
+    } catch (_) {}
+}
+
+function tagLatestUserPhoto(uid, note = '') {
+    try {
+        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
+        if (!fs.existsSync(mp)) return;
+        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || [];
+        if (!list.length) return;
+        list[list.length - 1].label = `${list[list.length - 1].label || ''} | ${note}`.slice(0, 220);
+        fs.writeFileSync(mp, JSON.stringify(list));
+    } catch (_) {}
+}
+
+function recallUserPhoto(uid, query = '') {
+    try {
+        const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
+        if (!fs.existsSync(mp)) return null;
+        const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || [];
+        if (!list.length) return null;
+        const q = query.toLowerCase();
+        let chosen = list[list.length - 1];
+        if (/\b(avant[- ]?derni[eè]re|pr[eé]c[eé]dente)\b/i.test(q) && list.length >= 2) chosen = list[list.length - 2];
+        else if (/\b(premi[eè]re|plus ancienne|tout d[eé]but)\b/i.test(q)) chosen = list[0];
+        else {
+            const toks = q.split(/[^a-z0-9àâéèêëîïôöùûüç]+/i).filter(t => t.length >= 3 && !/photo|image|capture|montre|envoie|renvoie|celle|tout|heure|avant|moi|que|t'ai|envoye|envoy/.test(t));
+            if (toks.length) { const m = [...list].reverse().find(it => toks.some(t => (it.label || '').toLowerCase().includes(t))); if (m) chosen = m; }
+        }
+        const fp = path.join(d, chosen.file); if (!fs.existsSync(fp)) return null;
+        return { buffer: fs.readFileSync(fp), mimeType: chosen.mimeType || 'image/jpeg', label: chosen.label };
+    } catch (_) { return null; }
+}
+
+function isRecallOwnPhotoRequest(q = "") {
+    return /\b((que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy).*(photo|image|capture)|(photo|image|capture).*(que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy|d'avant|tout [aà] l'heure)|renvoie[- ]?(moi )?(la |ma )?(photo|image|capture)|ma (derni[eè]re |premi[eè]re |avant[- ]?derni[eè]re )(photo|image|capture))\b/i.test(q);
+}
 
 class CreatorMemoryEngine {
     constructor(dir = MEMORY_DB_DIR, phone = CREATOR_PHONE) {
@@ -188,7 +240,7 @@ async function fetchBestWebImage(q) {
     return null;
 }
 function extractFallbackImageQuery(q = "") {
-    if (!/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche)\b/i.test(q)) return null;
+    if (isRecallOwnPhotoRequest(q) || !/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche)\b/i.test(q)) return null;
     const c = q.replace(/^(peux[- ]tu |tu peux |stp )?(me |m')?(envoyer|envoie|montrer|montre|trouver|trouve|chercher|cherche|donner|donne|afficher|affiche)[- ]?(moi )?(une |un |des |la |le |l'|les )?(belle |jolie |vraie )?(image|photo|foto|picture|pic|illustration)(s)?( de | d'| du | des | sur )?/i, '').replace(/[?!.]+$/g, '').trim();
     return c.length >= 2 ? c : null;
 }
@@ -219,6 +271,7 @@ function analyzeUserRequest(q = "", media = null, hist = []) {
     return { intent: 'CONVERSATION_HUMAINE', thinkingLevel: 'medium' };
 }
 function needsWebSearch(q = "", intent = "") {
+    if (isRecallOwnPhotoRequest(q)) return false;
     if (intent === 'MATCH_ANALYSIS' || intent === 'TICKET_AUDIT') return true;
     return /\b(aujourd'hui|ce soir|demain|hier|score|classement|resultat|résultat|match|actualit|nouvelle|prix|météo|meteo|né|née|naissance|âge|age|combien|qui a gagn|coupe|ligue|champions|can|mondial|2025|2026|2027)\b/i.test(q);
 }
@@ -230,26 +283,28 @@ function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
     const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme, classement, absents, H2H. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (et derniere image en memoire) et ECOUTES vocaux. N'ajoute [IMAGE_SEARCH: requete] que si demande ou utile (si Pinterest demande, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (et les photos passees du meme utilisateur) et ECOUTES vocaux. Si le proprietaire demande de revoir sa propre photo deja envoyee, montre-la lui volontiers sans refuser (et sans [IMAGE_SEARCH: ...]). N'ajoute [IMAGE_SEARCH: requete] que pour chercher une NOUVELLE image sur Internet (si Pinterest demande, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
-    const isG3or4 = model.includes('gemini-3') || model.includes('gemini-4');
-    const isGemma = model.startsWith('gemma-');
-    const cfg = { maxOutputTokens: 4096 };
+    const isG3or4 = model.includes('gemini-3') || model.includes('gemini-4'), isGemma = model.startsWith('gemma-'), cfg = { maxOutputTokens: 4096 };
     if (!isG3or4) cfg.temperature = 0.3;
-    if (allowThink && !isGemma) {
-        if (isG3or4) cfg.thinkingConfig = { thinkingLevel: level || 'medium' };
-        else if (model.includes('2.5')) cfg.thinkingConfig = { thinkingBudget: level === 'high' ? 2048 : 1024 };
-    }
+    if (allowThink && !isGemma) { if (isG3or4) cfg.thinkingConfig = { thinkingLevel: level || 'medium' }; else if (model.includes('2.5')) cfg.thinkingConfig = { thinkingBudget: level === 'high' ? 2048 : 1024 }; }
     return cfg;
 }
 
 async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retries = 1, allowThink = true, allowSearch = null) {
     if (!API_KEYS.length) throw new Error("Clé GEMINI_API_KEY absente dans Render -> Environment.");
     const memCtx = memoryDB.getGeminiHistory(uidObj.userId, uidObj.displayName);
-    const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
     const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
+    const isRecall = !media && isRecallOwnPhotoRequest(pTxt);
+    let recalledPhoto = null;
+    if (isRecall) {
+        recalledPhoto = recallUserPhoto(uidObj.userId, pTxt);
+        if (recalledPhoto) media = { kind: 'image', mimeType: recalledPhoto.mimeType, data: recalledPhoto.buffer.toString('base64'), fromMemory: true, label: recalledPhoto.label };
+    }
+
+    const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
     const useSearch = allowSearch !== null ? allowSearch : needsWebSearch(pTxt, analysis.intent);
     const models = useSearch ? SEARCH_MODELS : CHAT_MODELS, model = models[idx], apiKey = API_KEYS[keyIdx];
     if (!model) {
@@ -261,7 +316,8 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
     const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const parts = [];
     if (media?.data) parts.push({ inline_data: { mime_type: media.mimeType, data: media.data } });
-    parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${media?.fromMemory ? `[Image récente: ${media.label}] ` : ''}${pTxt}` });
+    const prefix = isRecall ? (recalledPhoto ? `[Photo retrouvée dans le coffre de ${uidObj.displayName}] ` : `[AUCUNE_PHOTO_ENREGISTREE pour ${uidObj.displayName}] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : '');
+    parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${prefix}${pTxt}` });
 
     const body = { system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) };
     if (useSearch && !model.startsWith('gemma-')) body.tools = [{ google_search: {} }];
@@ -272,11 +328,18 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
         if (!res.ok || data.error) { const e = new Error(data.error?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }
         const raw = data.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string')?.map(p => p.text)?.join("")?.trim();
         if (!raw) throw new Error("Reponse vide.");
-        const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i), imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt) : null);
         const ans = fmtWA(raw);
+
         let imgRes = null;
-        if (imgQ) { imgRes = await fetchBestWebImage(imgQ); if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ); }
-        memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, imgRes ? `${ans}\n[Image envoyée: ${imgQ}]` : ans, analysis.intent);
+        if (recalledPhoto) {
+            imgRes = { buffer: recalledPhoto.buffer, mimeType: recalledPhoto.mimeType };
+        } else if (!isRecall) {
+            const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i), imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt) : null);
+            if (imgQ) { imgRes = await fetchBestWebImage(imgQ); if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ); }
+        }
+        if (media?.kind === 'image' && !media.fromMemory) tagLatestUserPhoto(uidObj.userId, `${pTxt} | ${ans.slice(0, 120)}`);
+
+        memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, imgRes ? `${ans}\n[Image envoyée]` : ans, analysis.intent);
         return { text: ans, image: imgRes };
     } catch (err) {
         const m = err.message || ""; console.error(`[GEMINI ${model} k=${keyIdx} search=${useSearch}]: ${m}`);
@@ -347,9 +410,9 @@ async function startBot() {
                 const q = text.replace(/^(!gim|!prono|\/predict|pronostic|gimsney)\s*/i, '').trim();
                 let media = null;
                 const tImg = img || docImg;
-                if (tImg) { const buf = await getBuf(tImg, img ? 'image' : 'document'); if (buf) { const mime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); rememberUserImage(uidObj.userId, mime, buf, 'image utilisateur'); media = { kind: 'image', mimeType: mime, data: buf.toString('base64') }; } }
+                if (tImg) { const buf = await getBuf(tImg, img ? 'image' : 'document'); if (buf) { const mime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); saveUserPhoto(uidObj.userId, mime, buf, q || 'image utilisateur'); media = { kind: 'image', mimeType: mime, data: buf.toString('base64') }; } }
                 else if (audioMsg) { const buf = await getBuf(audioMsg, 'audio'); if (buf) media = { kind: 'audio', mimeType: (audioMsg.mimetype || 'audio/ogg').split(';')[0].trim(), data: buf.toString('base64') }; }
-                else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|que tu m'a|tu as envoy|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
+                else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q) && !isRecallOwnPhotoRequest(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
 
                 const finalQ = q || (media ? "" : "Cherche les vrais matchs d'aujourd'hui et propose une analyse complete avec pronostics.");
                 try {
