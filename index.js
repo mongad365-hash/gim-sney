@@ -4,10 +4,10 @@ const pino = require('pino'), http = require('http'), fs = require('fs'), path =
 let DatabaseSync = null; try { ({ DatabaseSync } = require('node:sqlite')); } catch (_) {}
 let QRCodeLib = null; try { QRCodeLib = require('qrcode'); } catch (_) {}
 
-const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const API_KEYS = [...new Set(`${process.env.GEMINI_API_KEYS || ""},${process.env.GEMINI_API_KEY || ""}`.split(/[\s,;]+/).map(k => k.trim()).filter(Boolean))];
 const SERPER_API_KEY = (process.env.SERPER_API_KEY || "").trim();
-const CHAT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-3.6-flash"];
-const SEARCH_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
+const CHAT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it"];
+const SEARCH_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"];
 const CREATOR_PHONE = "243977332867", SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
 
@@ -32,11 +32,11 @@ const PORT = process.env.PORT || 10000;
 http.createServer(async (req, res) => {
     if (req.url === '/diag') {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        if (!GEMINI_API_KEY) return res.end('❌ GEMINI_API_KEY absente dans Render -> Environment !');
-        const info = [`Clé OK (${GEMINI_API_KEY.length} car.)`, `WhatsApp connecté: ${isWaConnected}`];
-        for (const m of ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]) {
+        if (!API_KEYS.length) return res.end('❌ GEMINI_API_KEY absente dans Render -> Environment !');
+        const info = [`Clés configurées: ${API_KEYS.length}`, `WhatsApp connecté: ${isWaConnected}`];
+        for (const m of ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemma-4-31b-it"]) {
             try {
-                const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI_API_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Dis OK' }] }], generationConfig: { maxOutputTokens: 20 } }), signal: AbortSignal.timeout(10000) });
+                const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${API_KEYS[0]}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Dis OK' }] }], generationConfig: { maxOutputTokens: 20 } }), signal: AbortSignal.timeout(10000) });
                 const d = await r.json();
                 info.push(r.ok ? `✅ ${m}: HTTP 200 OK` : `❌ ${m}: HTTP ${r.status} -> ${d.error?.message || 'Erreur'}`);
             } catch (e) { info.push(`❌ ${m}: ${e.message}`); }
@@ -61,7 +61,7 @@ http.createServer(async (req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('GIM SNEY IA PRO active 24h/24 ! Creee par ILUNGA MONGA DIEUDONNE.');
-}).listen(PORT, () => console.log(`[HTTP] Port ${PORT} | KEY=${GEMINI_API_KEY ? 'OK' : 'ABSENTE'}`));
+}).listen(PORT, () => console.log(`[HTTP] Port ${PORT} | CLES=${API_KEYS.length}`));
 setInterval(() => { fetch(SELF_URL).catch(() => {}); }, 600000);
 
 function rememberUserImage(uid, mime, buf, label = '') { if (uid && buf) { lastUserImages.set(uid, { kind: 'image', mimeType: mime, data: buf.toString('base64'), label, ts: Date.now() }); if (lastUserImages.size > 100) lastUserImages.delete(lastUserImages.keys().next().value); } }
@@ -179,7 +179,7 @@ function isImgBuf(b) {
     if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
     return (b.length > 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') ? 'image/webp' : null;
 }
-async function dlImg(u) { if (!u || !/^https?:\/\//i.test(u)) return null; try { const r = await fetch(u, { headers: { 'User-Agent': 'GIMSneyBot/2.0' }, redirect: 'follow', signal: AbortSignal.timeout(8000) }); if (!r.ok) return null; const buf = Buffer.from(await r.arrayBuffer()), mime = isImgBuf(buf); return mime ? { buffer: buf, mimeType: mime } : null; } catch (_) { return null; } }
+async function dlImg(u) { if (!u || !/^https?:\/\//i.test(u)) return null; try { const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }, redirect: 'follow', signal: AbortSignal.timeout(8000) }); if (!r.ok) return null; const buf = Buffer.from(await r.arrayBuffer()), mime = isImgBuf(buf); return mime ? { buffer: buf, mimeType: mime } : null; } catch (_) { return null; } }
 async function fetchBestWebImage(q) {
     if (!q?.trim()) return null; const seen = new Set(), tl = async (us) => { for (const u of us) { if (!u || seen.has(u)) continue; seen.add(u); const i = await dlImg(u); if (i) return i; } return null; };
     if (SERPER_API_KEY) { try { const r = await fetch('https://google.serper.dev/images', { method: 'POST', headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q, num: 6 }), signal: AbortSignal.timeout(7000) }); if (r.ok) { const d = await r.json(), f = await tl((d.images || []).flatMap(i => [i.imageUrl, i.thumbnailUrl])); if (f) return f; } } catch (_) {} }
@@ -215,7 +215,7 @@ function analyzeUserRequest(q = "", media = null, hist = []) {
     if (media?.kind === 'audio') return { intent: 'AUDIO_MIXED', thinkingLevel: 'medium' };
     const l = String(q || '').toLowerCase().trim();
     if (!l || ['prono', 'pronostic', 'ticket', 'pari', 'cote', 'btts', '1x2', 'double chance', 'plus de', 'moins de', 'score', 'matchs du jour', 'ce soir', "aujourd'hui", ' vs ', ' contre '].some(k => l.includes(k))) return { intent: 'MATCH_ANALYSIS', thinkingLevel: 'high' };
-    if (['pourquoi', 'comment', 'explique', 'analyse', 'science', 'biologie', 'robot', 'ia', 'philosophie', 'univers', 'histoire', 'chimie', 'future lab', 'jarvis', 'image', 'photo', 'foto', 'logo'].some(k => l.includes(k)) || l.length > 90 || hist.length >= 4) return { intent: 'DEEP_REASONING', thinkingLevel: 'high' };
+    if (['pourquoi', 'comment', 'explique', 'analyse', 'science', 'biologie', 'robot', 'ia', 'philosophie', 'univers', 'histoire', 'chimie', 'future lab', 'jarvis', 'image', 'photo', 'foto', 'logo', 'pinterest'].some(k => l.includes(k)) || l.length > 90 || hist.length >= 4) return { intent: 'DEEP_REASONING', thinkingLevel: 'high' };
     return { intent: 'CONVERSATION_HUMAINE', thinkingLevel: 'medium' };
 }
 function needsWebSearch(q = "", intent = "") {
@@ -229,25 +229,34 @@ function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const greet = isFollow ? `SUITE : Ne salue PAS a nouveau, entre directement dans l'echange.` : uid.isCreator ? `Interlocuteur : ILUNGA MONGA DIEUDONNÉ (+${CREATOR_PHONE}), ton Créateur. Salue simplement puis reponds. Utilise "mon Créateur" ou "Dieudonné" naturellement sans repeter dans chaque message.` : `Interlocuteur : ${uid.displayName}. Salue naturellement puis reponds.`;
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
-    const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme, classement, absents, H2H. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees 2026 manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (et derniere image en memoire) et ECOUTES vocaux. N'ajoute [IMAGE_SEARCH: requete] que si demande ou utile (JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
+    const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme, classement, absents, H2H. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VOCAUX & IMAGES : Tu VOIS photos/captures/tickets (et derniere image en memoire) et ECOUTES vocaux. N'ajoute [IMAGE_SEARCH: requete] que si demande ou utile (si Pinterest demande, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
-    const g3 = model.includes('gemini-3'), cfg = { maxOutputTokens: 4096 };
-    if (!g3) cfg.temperature = 0.3;
-    if (allowThink) cfg.thinkingConfig = g3 ? { thinkingLevel: level || 'medium' } : { thinkingBudget: level === 'high' ? 2048 : 1024 };
+    const isG3or4 = model.includes('gemini-3') || model.includes('gemini-4');
+    const isGemma = model.startsWith('gemma-');
+    const cfg = { maxOutputTokens: 4096 };
+    if (!isG3or4) cfg.temperature = 0.3;
+    if (allowThink && !isGemma) {
+        if (isG3or4) cfg.thinkingConfig = { thinkingLevel: level || 'medium' };
+        else if (model.includes('2.5')) cfg.thinkingConfig = { thinkingBudget: level === 'high' ? 2048 : 1024 };
+    }
     return cfg;
 }
 
-async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, allowThink = true, allowSearch = null) {
-    if (!GEMINI_API_KEY) throw new Error("Clé GEMINI_API_KEY absente dans Render -> Environment.");
+async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retries = 1, allowThink = true, allowSearch = null) {
+    if (!API_KEYS.length) throw new Error("Clé GEMINI_API_KEY absente dans Render -> Environment.");
     const memCtx = memoryDB.getGeminiHistory(uidObj.userId, uidObj.displayName);
     const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
     const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
     const useSearch = allowSearch !== null ? allowSearch : needsWebSearch(pTxt, analysis.intent);
-    const models = useSearch ? SEARCH_MODELS : CHAT_MODELS, model = models[idx];
-    if (!model) return useSearch ? askGemini(jid, uidObj, q, media, 0, retries, true, false) : (() => { throw new Error("Tous les modèles sont temporairement saturés."); })();
+    const models = useSearch ? SEARCH_MODELS : CHAT_MODELS, model = models[idx], apiKey = API_KEYS[keyIdx];
+    if (!model) {
+        if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch);
+        if (useSearch) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false);
+        throw new Error("Tous les modèles/clés sont temporairement saturés.");
+    }
 
     const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const parts = [];
@@ -255,10 +264,10 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, all
     parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${media?.fromMemory ? `[Image récente: ${media.label}] ` : ''}${pTxt}` });
 
     const body = { system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) };
-    if (useSearch) body.tools = [{ google_search: {} }];
+    if (useSearch && !model.startsWith('gemma-')) body.tools = [{ google_search: {} }];
 
     try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
         const data = await res.json();
         if (!res.ok || data.error) { const e = new Error(data.error?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }
         const raw = data.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string')?.map(p => p.text)?.join("")?.trim();
@@ -270,13 +279,17 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, retries = 1, all
         memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, imgRes ? `${ans}\n[Image envoyée: ${imgQ}]` : ans, analysis.intent);
         return { text: ans, image: imgRes };
     } catch (err) {
-        const m = err.message || ""; console.error(`[GEMINI ${model} search=${useSearch}]: ${m}`);
-        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) throw err;
-        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, retries, false, useSearch);
+        const m = err.message || ""; console.error(`[GEMINI ${model} k=${keyIdx} search=${useSearch}]: ${m}`);
+        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) {
+            if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch);
+            throw err;
+        }
+        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, keyIdx, retries, false, useSearch);
         const sw = [400, 404, 429, 500, 503].includes(err.status) || err.name === 'TimeoutError' || /quota|not found|grounding|demand|timeout|aborted|unavailable/i.test(m);
-        if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, retries, true, useSearch);
-        if (useSearch && sw) return askGemini(jid, uidObj, q, media, 0, retries, true, false);
-        if (!sw && retries > 0) { await new Promise(r => setTimeout(r, 1500)); return askGemini(jid, uidObj, q, media, idx, retries - 1, allowThink, useSearch); }
+        if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, keyIdx, retries, true, useSearch);
+        if (sw && keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, useSearch);
+        if (useSearch && sw) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false);
+        if (!sw && retries > 0) { await new Promise(r => setTimeout(r, 1500)); return askGemini(jid, uidObj, q, media, idx, keyIdx, retries - 1, allowThink, useSearch); }
         throw err;
     }
 }
