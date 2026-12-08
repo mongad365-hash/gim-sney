@@ -33,13 +33,17 @@ http.createServer(async (req, res) => {
     if (req.url === '/diag') {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
         if (!API_KEYS.length) return res.end('❌ GEMINI_API_KEY absente dans Render -> Environment !');
-        const info = [`Clés: ${API_KEYS.length}`, `WhatsApp: ${isWaConnected}`, `Visages: ${listFaces().length}`];
-        for (const m of ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemma-4-31b-it"]) {
+        const info = [`Clés Gemini: ${API_KEYS.length}`, `Serper configuré: ${Boolean(SERPER_API_KEY)}`, `WhatsApp connecté: ${isWaConnected}`];
+        for (const m of ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]) {
             try {
                 const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${API_KEYS[0]}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Dis OK' }] }], generationConfig: { maxOutputTokens: 20 } }), signal: AbortSignal.timeout(10000) });
                 const d = await r.json();
                 info.push(r.ok ? `✅ ${m}: 200 OK` : `❌ ${m}: ${r.status} -> ${d.error?.message || 'Err'}`);
             } catch (e) { info.push(`❌ ${m}: ${e.message}`); }
+        }
+        if (SERPER_API_KEY) {
+            const s = await fetchSerperWebContext("football fixtures today", "MATCH_ANALYSIS");
+            info.push(s ? `✅ Serper Web Search: OK (${s.length} car.)` : `❌ Serper Web Search: Vide/Erreur`);
         }
         return res.end(info.join('\n'));
     }
@@ -63,6 +67,50 @@ http.createServer(async (req, res) => {
     res.end('GIM SNEY IA PRO active 24h/24 ! Creee par ILUNGA MONGA DIEUDONNE.');
 }).listen(PORT, () => console.log(`[HTTP] Port ${PORT} | CLES=${API_KEYS.length}`));
 setInterval(() => { fetch(SELF_URL).catch(() => {}); }, 600000);
+
+// ==========================================
+// RECHERCHE WEB EN DIRECT VIA SERPER
+// ==========================================
+async function querySerperText(q, hl = 'fr') {
+    if (!SERPER_API_KEY || !q) return [];
+    try {
+        const r = await fetch('https://google.serper.dev/search', {
+            method: 'POST',
+            headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ q, hl, num: 6 }),
+            signal: AbortSignal.timeout(7000)
+        });
+        if (!r.ok) return [];
+        const d = await r.json(), lines = [];
+        if (d.answerBox?.answer || d.answerBox?.snippet) lines.push(`[Réponse directe] ${d.answerBox.title || ''}: ${d.answerBox.answer || d.answerBox.snippet}`);
+        if (d.sportsResults?.games) lines.push(`[Matchs] ${JSON.stringify(d.sportsResults.games).slice(0, 700)}`);
+        for (const it of (d.organic || []).slice(0, 5)) {
+            lines.push(`• ${it.title}${it.date ? ` (${it.date})` : ''} : ${it.snippet || ''}`);
+        }
+        return lines;
+    } catch (_) { return []; }
+}
+
+async function fetchSerperWebContext(q = "", intent = "") {
+    if (!SERPER_API_KEY) return null;
+    const now = new Date();
+    const enDate = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Africa/Lubumbashi' });
+    const frDate = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lubumbashi' });
+
+    let queries = [];
+    if (intent === 'MATCH_ANALYSIS') {
+        const hasTeams = /\b(vs|contre)\b/i.test(q);
+        queries = hasTeams
+            ? [[`${q} ${enDate} preview form standings injuries H2H`, 'en'], [`${q} classement forme absents ${frDate}`, 'fr']]
+            : [[`football matches ${enDate} fixtures schedule`, 'en'], [`matchs football aujourd'hui ${frDate} programme heure`, 'fr']];
+    } else {
+        queries = [[q, 'fr']];
+    }
+
+    const results = await Promise.all(queries.map(([qq, hl]) => querySerperText(qq, hl)));
+    const merged = [...new Set(results.flat())].join('\n').slice(0, 3200);
+    return merged.trim() || null;
+}
 
 // ==========================================
 // COFFRE PHOTO & ALBUM VISAGES FAMILLE
@@ -313,8 +361,8 @@ function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const greet = isFollow ? `SUITE : Ne salue PAS a nouveau, entre directement dans l'echange.` : uid.isCreator ? `Interlocuteur : ILUNGA MONGA DIEUDONNÉ (+${CREATOR_PHONE}), ton Créateur. Salue simplement puis reponds. Utilise "mon Créateur" ou "Dieudonné" naturellement sans repeter dans chaque message.` : `Interlocuteur : ${uid.displayName}. Salue naturellement puis reponds.`;
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
-    const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Verifie match/date/heure (${date}, apres ${heure} Lubumbashi), forme, classement, absents, H2H. Donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit*. Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VISAGES FAMILLE & IMAGES : Tu VOIS photos/captures/tickets et ECOUTES vocaux. Si des visages de reference sont joints, compare la nouvelle photo avec eux pour reconnaitre la personne (sinon dis honnetement que tu ne la reconnais pas). Si Dieudonné te dit qui est sur sa derniere photo, ajoute [SAVE_FACE: Nom Complet]. Si on demande la photo d'un proche ou une photo deja envoyee et que [AUCUNE_PHOTO_ENREGISTREE] est indique, dis honnetement que tu ne l'as pas encore en album (propose "!visage Nom") et N'EMETS JAMAIS [IMAGE_SEARCH: ...]. N'ajoute [IMAGE_SEARCH: requete] que pour chercher une image Internet publique (si Pinterest, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
+    const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Appuie-toi UNIQUEMENT sur les [RÉSULTATS GOOGLE EN DIRECT] fournis (${date}, apres ${heure} Lubumbashi). Ne cite que des matchs reels a venir. N'invente jamais une statistique absente. Pour chaque match, donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit* (avec justification). Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si forme/stats detaillees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VISAGES FAMILLE & IMAGES : Tu VOIS photos/captures/tickets (et les photos passees du meme utilisateur) et ECOUTES vocaux. Si des visages de reference sont joints, compare la nouvelle photo avec eux pour reconnaitre la personne (sinon dis honnetement que tu ne la reconnais pas). Si Dieudonné te dit qui est sur sa derniere photo, ajoute [SAVE_FACE: Nom Complet]. Si on demande la photo d'un proche ou une photo deja envoyee et que [AUCUNE_PHOTO_ENREGISTREE] est indique, dis honnetement que tu ne l'as pas encore en album (propose "!visage Nom") et N'EMETS JAMAIS [IMAGE_SEARCH: ...]. N'ajoute [IMAGE_SEARCH: requete] que pour chercher une image Internet publique (si Pinterest, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
@@ -324,7 +372,7 @@ function buildGenConfig(model, level, allowThink) {
     return cfg;
 }
 
-async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retries = 1, allowThink = true, allowSearch = null) {
+async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retries = 1, allowThink = true, allowSearch = null, preloadedSerper = undefined) {
     if (!API_KEYS.length) throw new Error("Clé GEMINI_API_KEY absente dans Render -> Environment.");
     const memCtx = memoryDB.getGeminiHistory(uidObj.userId, uidObj.displayName);
     const pTxt = q || (media?.kind === 'audio' ? "Ecoute ce vocal et reponds." : "Analyse cette image ou ticket.");
@@ -336,28 +384,31 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
     }
 
     const analysis = analyzeUserRequest(q, media, memCtx.geminiHistory);
-    const useSearch = allowSearch !== null ? allowSearch : needsWebSearch(pTxt, analysis.intent);
-    const models = useSearch ? SEARCH_MODELS : CHAT_MODELS, model = models[idx], apiKey = API_KEYS[keyIdx];
+    const wantsSearch = allowSearch !== null ? allowSearch : needsWebSearch(pTxt, analysis.intent);
+    const serperCtx = preloadedSerper !== undefined ? preloadedSerper : (wantsSearch && SERPER_API_KEY ? await fetchSerperWebContext(pTxt, analysis.intent) : null);
+    // Si Serper a deja trouve les vrais resultats Google, pas besoin du google_search Gemini (bloque en gratuit)
+    const useGeminiSearchTool = wantsSearch && !serperCtx;
+
+    const models = useGeminiSearchTool ? SEARCH_MODELS : CHAT_MODELS, model = models[idx], apiKey = API_KEYS[keyIdx];
     if (!model) {
-        if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch);
-        if (useSearch) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false);
+        if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch, serperCtx);
+        if (useGeminiSearchTool) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false, serperCtx);
         throw new Error("Tous les modèles/clés sont temporairement saturés.");
     }
 
     const cSearch = creatorDB ? creatorDB.searchRelevant(q || "", uidObj.isCreator) : null;
     const parts = [];
     if (media?.kind === 'image' && !media.fromMemory && uidObj.isCreator) {
-        for (const f of listFaces().slice(-4)) {
-            parts.push({ text: `[VISAGE CONNU : ${f.name}]` }, { inline_data: { mime_type: f.mimeType, data: f.buffer.toString('base64') } });
-        }
+        for (const f of listFaces().slice(-4)) parts.push({ text: `[VISAGE CONNU : ${f.name}]` }, { inline_data: { mime_type: f.mimeType, data: f.buffer.toString('base64') } });
         if (listFaces().length) parts.push({ text: `[NOUVELLE PHOTO A ANALYSER CI-DESSOUS]` });
     }
     if (media?.data) parts.push({ inline_data: { mime_type: media.mimeType, data: media.data } });
     const prefix = isPrivLookup ? (recalledPhoto ? `[Photo retrouvée dans l'album privé : ${recalledPhoto.name || recalledPhoto.label || 'photo'}] ` : `[AUCUNE_PHOTO_ENREGISTREE] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : '');
-    parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${prefix}${pTxt}` });
+    const webBlock = serperCtx ? `\n\n[RÉSULTATS GOOGLE EN DIRECT (Serper) — UTILISE CES DONNÉES RÉELLES] :\n${serperCtx}` : '';
+    parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${prefix}${pTxt}${webBlock}` });
 
     const body = { system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) };
-    if (useSearch && !model.startsWith('gemma-')) body.tools = [{ google_search: {} }];
+    if (useGeminiSearchTool && !model.startsWith('gemma-')) body.tools = [{ google_search: {} }];
 
     try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
@@ -371,9 +422,8 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
 
         const ans = fmtWA(raw);
         let imgRes = null;
-        if (recalledPhoto) {
-            imgRes = { buffer: recalledPhoto.buffer, mimeType: recalledPhoto.mimeType };
-        } else if (!isPrivLookup) {
+        if (recalledPhoto) imgRes = { buffer: recalledPhoto.buffer, mimeType: recalledPhoto.mimeType };
+        else if (!isPrivLookup) {
             const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i), imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt) : null);
             if (imgQ) { imgRes = await fetchBestWebImage(imgQ); if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ); }
         }
@@ -382,14 +432,14 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
         memoryDB.appendExchange(uidObj, media?.kind === 'image' ? `[Image] ${pTxt}` : media?.kind === 'audio' ? `[Vocal]` : pTxt, ans, analysis.intent);
         return { text: ans, image: imgRes };
     } catch (err) {
-        const m = err.message || ""; console.error(`[GEMINI ${model} k=${keyIdx} search=${useSearch}]: ${m}`);
-        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) { if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch); throw err; }
-        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, keyIdx, retries, false, useSearch);
+        const m = err.message || ""; console.error(`[GEMINI ${model} k=${keyIdx} serper=${Boolean(serperCtx)}]: ${m}`);
+        if (/API.?key|leaked|PERMISSION_DENIED|absente/i.test(m)) { if (keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch, serperCtx); throw err; }
+        if (allowThink && err.status === 400 && /thinking/i.test(m)) return askGemini(jid, uidObj, q, media, idx, keyIdx, retries, false, allowSearch, serperCtx);
         const sw = [400, 404, 429, 500, 503].includes(err.status) || err.name === 'TimeoutError' || /quota|not found|grounding|demand|timeout|aborted|unavailable/i.test(m);
-        if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, keyIdx, retries, true, useSearch);
-        if (sw && keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, useSearch);
-        if (useSearch && sw) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false);
-        if (!sw && retries > 0) { await new Promise(r => setTimeout(r, 1500)); return askGemini(jid, uidObj, q, media, idx, keyIdx, retries - 1, allowThink, useSearch); }
+        if (sw && idx + 1 < models.length) return askGemini(jid, uidObj, q, media, idx + 1, keyIdx, retries, true, allowSearch, serperCtx);
+        if (sw && keyIdx + 1 < API_KEYS.length) return askGemini(jid, uidObj, q, media, 0, keyIdx + 1, retries, true, allowSearch, serperCtx);
+        if (useGeminiSearchTool && sw) return askGemini(jid, uidObj, q, media, 0, 0, retries, true, false, serperCtx);
+        if (!sw && retries > 0) { await new Promise(r => setTimeout(r, 1500)); return askGemini(jid, uidObj, q, media, idx, keyIdx, retries - 1, allowThink, allowSearch, serperCtx); }
         throw err;
     }
 }
