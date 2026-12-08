@@ -11,12 +11,11 @@ const SEARCH_MODELS = ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8
 const CREATOR_PHONE = "243977332867", SELF_URL = "https://gim-sney.onrender.com";
 const MEMORY_DB_DIR = process.env.MEMORY_DIR || path.join(__dirname, 'gim_memory_db');
 
-const botSentIds = new Set(), lastUserImages = new Map();
-let latestQrString = null, latestPairingCode = null, latestPairingTime = 0, isWaConnected = false;
-let activeSock = null, reconnectTimer = null, isRenewing = false;
+const botSentIds = new Set(), lastUserImages = new Map(), lastImageSearchByUser = new Map(), sentImageUrls = new Set();
+let latestQrString = null, latestPairingCode = null, latestPairingTime = 0, isWaConnected = false, activeSock = null, reconnectTimer = null, isRenewing = false;
 
-process.on('uncaughtException', (e) => console.error('[ERREUR]:', e.message));
-process.on('unhandledRejection', (e) => console.error('[PROMESSE]:', e.message));
+process.on('uncaughtException', (e) => console.error('[ERR]:', e.message));
+process.on('unhandledRejection', (e) => console.error('[PROM]:', e.message));
 
 function scheduleBotStart(d = 3000) { if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = setTimeout(() => { reconnectTimer = null; startBot(); }, d); }
 function renewPairingSession() {
@@ -70,23 +69,17 @@ async function querySerperText(q, hl = 'fr') {
         const r = await fetch('https://google.serper.dev/search', { method: 'POST', headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q, hl, num: 6 }), signal: AbortSignal.timeout(5000) });
         if (!r.ok) return [];
         const d = await r.json(), lines = [];
-        if (d.answerBox?.answer || d.answerBox?.snippet) lines.push(`[Réponse directe] ${d.answerBox.title || ''}: ${d.answerBox.answer || d.answerBox.snippet}`);
+        if (d.answerBox?.answer || d.answerBox?.snippet) lines.push(`[Réponse] ${d.answerBox.title || ''}: ${d.answerBox.answer || d.answerBox.snippet}`);
         if (d.sportsResults?.games) lines.push(`[Matchs] ${JSON.stringify(d.sportsResults.games).slice(0, 700)}`);
         for (const it of (d.organic || []).slice(0, 5)) lines.push(`• ${it.title}${it.date ? ` (${it.date})` : ''} : ${it.snippet || ''}`);
         return lines;
     } catch (_) { return []; }
 }
-
 async function fetchSerperWebContext(q = "", intent = "") {
     if (!SERPER_API_KEY) return null;
-    const now = new Date();
-    const enDate = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Africa/Lubumbashi' });
-    const frDate = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lubumbashi' });
-    const queries = intent === 'MATCH_ANALYSIS'
-        ? (/\b(vs|contre)\b/i.test(q) ? [[`${q} ${enDate} preview form standings injuries H2H`, 'en'], [`${q} classement forme absents ${frDate}`, 'fr']] : [[`football matches ${enDate} fixtures schedule`, 'en'], [`matchs football aujourd'hui ${frDate} programme`, 'fr']])
-        : [[q, 'fr']];
-    const results = await Promise.all(queries.map(([qq, hl]) => querySerperText(qq, hl)));
-    return [...new Set(results.flat())].join('\n').slice(0, 3200).trim() || null;
+    const now = new Date(), enD = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Africa/Lubumbashi' }), frD = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lubumbashi' });
+    const qs = intent === 'MATCH_ANALYSIS' ? (/\b(vs|contre)\b/i.test(q) ? [[`${q} ${enD} preview form standings injuries H2H`, 'en'], [`${q} classement forme absents ${frD}`, 'fr']] : [[`football matches ${enD} fixtures schedule`, 'en'], [`matchs football aujourd'hui ${frD} programme`, 'fr']]) : [[q, 'fr']];
+    return [...new Set((await Promise.all(qs.map(([qq, hl]) => querySerperText(qq, hl)))).flat())].join('\n').slice(0, 3200).trim() || null;
 }
 
 function rememberUserImage(uid, mime, buf, label = '') { if (uid && buf) { lastUserImages.set(uid, { kind: 'image', mimeType: mime, data: buf.toString('base64'), label, ts: Date.now() }); if (lastUserImages.size > 100) lastUserImages.delete(lastUserImages.keys().next().value); } }
@@ -94,15 +87,13 @@ function getRecentUserImage(uid) { const it = lastUserImages.get(uid); if (!it |
 function getPhotoDir(uid) { const d = path.join(MEMORY_DB_DIR, `photos_${String(uid || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_')}`); fs.mkdirSync(d, { recursive: true }); return d; }
 
 function saveUserPhoto(uid, mime, buf, label = '') {
-    if (!uid || !buf) return;
-    rememberUserImage(uid, mime, buf, label);
+    if (!uid || !buf) return; rememberUserImage(uid, mime, buf, label);
     try {
         const d = getPhotoDir(uid), mp = path.join(d, 'meta.json');
         let list = []; if (fs.existsSync(mp)) { try { list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; } catch (_) {} }
-        const ext = mime.includes('png') ? 'png' : 'jpg', fn = `img_${Date.now()}.${ext}`;
-        fs.writeFileSync(path.join(d, fn), buf);
-        list.push({ file: fn, mimeType: mime, label: String(label || '').slice(0, 180), ts: Date.now() });
-        while (list.length > 5) { const old = list.shift(); try { fs.unlinkSync(path.join(d, old.file)); } catch (_) {} }
+        const fn = `img_${Date.now()}.${mime.includes('png') ? 'png' : 'jpg'}`;
+        fs.writeFileSync(path.join(d, fn), buf); list.push({ file: fn, mimeType: mime, label: String(label || '').slice(0, 180), ts: Date.now() });
+        while (list.length > 5) { try { fs.unlinkSync(path.join(d, list.shift().file)); } catch (_) {} }
         fs.writeFileSync(mp, JSON.stringify(list));
     } catch (_) {}
 }
@@ -110,23 +101,18 @@ function tagLatestUserPhoto(uid, note = '') {
     try {
         const d = getPhotoDir(uid), mp = path.join(d, 'meta.json'); if (!fs.existsSync(mp)) return;
         const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; if (!list.length) return;
-        list[list.length - 1].label = `${list[list.length - 1].label || ''} | ${note}`.slice(0, 220);
-        fs.writeFileSync(mp, JSON.stringify(list));
+        list[list.length - 1].label = `${list[list.length - 1].label || ''} | ${note}`.slice(0, 220); fs.writeFileSync(mp, JSON.stringify(list));
     } catch (_) {}
 }
-function recallUserPhoto(uid, query = '') {
+function recallUserPhoto(uid, q = '') {
     try {
         const d = getPhotoDir(uid), mp = path.join(d, 'meta.json'); if (!fs.existsSync(mp)) return null;
         const list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; if (!list.length) return null;
-        const q = query.toLowerCase(); let chosen = list[list.length - 1];
-        if (/\b(avant[- ]?derni[eè]re|pr[eé]c[eé]dente)\b/i.test(q) && list.length >= 2) chosen = list[list.length - 2];
-        else if (/\b(premi[eè]re|plus ancienne)\b/i.test(q)) chosen = list[0];
-        else {
-            const toks = q.split(/[^a-z0-9àâéèêëîïôöùûüç]+/i).filter(t => t.length >= 3 && !/photo|image|capture|montre|envoie|renvoie|celle|tout|heure|avant|moi|que|t'ai|envoy/.test(t));
-            if (toks.length) { const m = [...list].reverse().find(it => toks.some(t => (it.label || '').toLowerCase().includes(t))); if (m) chosen = m; }
-        }
-        const fp = path.join(d, chosen.file); if (!fs.existsSync(fp)) return null;
-        return { buffer: fs.readFileSync(fp), mimeType: chosen.mimeType || 'image/jpeg', label: chosen.label };
+        const l = q.toLowerCase(); let ch = list[list.length - 1];
+        if (/\b(avant[- ]?derni[eè]re|pr[eé]c[eé]dente)\b/i.test(l) && list.length >= 2) ch = list[list.length - 2];
+        else if (/\b(premi[eè]re|plus ancienne)\b/i.test(l)) ch = list[0];
+        else { const toks = l.split(/[^a-z0-9àâéèêëîïôöùûüç]+/i).filter(t => t.length >= 3 && !/photo|image|capture|montre|envoie|renvoie|celle|tout|heure|avant|moi|que|t'ai|envoy/.test(t)); if (toks.length) ch = [...list].reverse().find(it => toks.some(t => (it.label || '').toLowerCase().includes(t))) || ch; }
+        const fp = path.join(d, ch.file); return fs.existsSync(fp) ? { buffer: fs.readFileSync(fp), mimeType: ch.mimeType || 'image/jpeg', label: ch.label } : null;
     } catch (_) { return null; }
 }
 
@@ -134,24 +120,14 @@ function getFacesDir() { const d = path.join(MEMORY_DB_DIR, 'faces'); fs.mkdirSy
 function saveFace(name, mime, buf) {
     if (!name || !buf) return false;
     try {
-        const d = getFacesDir(), mp = path.join(d, 'faces.json'), cleanName = name.trim();
+        const d = getFacesDir(), mp = path.join(d, 'faces.json'), clean = name.trim();
         let list = []; if (fs.existsSync(mp)) { try { list = JSON.parse(fs.readFileSync(mp, 'utf8')) || []; } catch (_) {} }
-        const slug = cleanName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_');
-        const ext = mime.includes('png') ? 'png' : 'jpg', fn = `face_${slug}.${ext}`;
-        fs.writeFileSync(path.join(d, fn), buf);
-        list = list.filter(f => f.slug !== slug);
-        list.push({ slug, name: cleanName, file: fn, mimeType: mime, ts: Date.now() });
-        if (list.length > 8) list = list.slice(-8);
-        fs.writeFileSync(mp, JSON.stringify(list));
-        return true;
+        const slug = clean.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_'), fn = `face_${slug}.${mime.includes('png') ? 'png' : 'jpg'}`;
+        fs.writeFileSync(path.join(d, fn), buf); list = list.filter(f => f.slug !== slug); list.push({ slug, name: clean, file: fn, mimeType: mime, ts: Date.now() });
+        if (list.length > 8) list = list.slice(-8); fs.writeFileSync(mp, JSON.stringify(list)); return true;
     } catch (_) { return false; }
 }
-function listFaces() {
-    try {
-        const d = getFacesDir(), mp = path.join(d, 'faces.json'); if (!fs.existsSync(mp)) return [];
-        return (JSON.parse(fs.readFileSync(mp, 'utf8')) || []).map(f => { const fp = path.join(d, f.file); return fs.existsSync(fp) ? { ...f, buffer: fs.readFileSync(fp) } : null; }).filter(Boolean);
-    } catch (_) { return []; }
-}
+function listFaces() { try { const d = getFacesDir(), mp = path.join(d, 'faces.json'); if (!fs.existsSync(mp)) return []; return (JSON.parse(fs.readFileSync(mp, 'utf8')) || []).map(f => fs.existsSync(path.join(d, f.file)) ? { ...f, buffer: fs.readFileSync(path.join(d, f.file)) } : null).filter(Boolean); } catch (_) { return []; } }
 function findFaceByQuery(q = '') {
     const faces = listFaces(); if (!faces.length) return null;
     const norm = q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -159,18 +135,13 @@ function findFaceByQuery(q = '') {
     for (const f of faces) {
         const fn = f.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         if (fn.split(/\s+/).some(w => w.length >= 3 && norm.includes(w))) return f;
-        for (const grp of aliases) { if (grp.some(k => fn.includes(k)) && grp.some(k => norm.includes(k))) return f; }
+        for (const grp of aliases) if (grp.some(k => fn.includes(k)) && grp.some(k => norm.includes(k))) return f;
     }
     return null;
 }
-
-function isRecallOwnPhotoRequest(q = "") {
-    return /\b((que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy).*(photo|image|capture)|(photo|image|capture).*(que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy|d'avant|tout [aà] l'heure)|renvoie[- ]?(moi )?(la |ma )?(photo|image|capture)|ma (derni[eè]re |premi[eè]re |avant[- ]?derni[eè]re )(photo|image|capture))\b/i.test(q);
-}
-function isPrivatePhotoLookup(q = "") {
-    if (isRecallOwnPhotoRequest(q)) return true;
-    return /\b(sa photo|mon visage|ma photo|(photo|image) de (moi|ma s[œo]ur|mon fr[eè]re|ma m[eè]re|mon p[eè]re|m[eé]lanie|odilon|christine|fatuma|mariam|ma famille))\b/i.test(q);
-}
+function isRecallOwnPhotoRequest(q = "") { return /\b((que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy).*(photo|image|capture)|(photo|image|capture).*(que )?(je t'?(ai )?envoy|j'ai envoy|tu m'?(as )?envoy|d'avant|tout [aà] l'heure)|renvoie[- ]?(moi )?(la |ma )?(photo|image|capture)|ma (derni[eè]re |premi[eè]re |avant[- ]?derni[eè]re )(photo|image|capture))\b/i.test(q); }
+function isPrivatePhotoLookup(q = "") { return isRecallOwnPhotoRequest(q) || /\b(sa photo|mon visage|ma photo|(photo|image) de (moi|ma s[œo]ur|mon fr[eè]re|ma m[eè]re|mon p[eè]re|m[eé]lanie|odilon|christine|fatuma|mariam|ma famille))\b/i.test(q); }
+function isAnotherPhotoRequest(q = "") { return /\b(une autre|autre photo|autre image|encore une|change d'image|pas celle[- ]l[aà])\b/i.test(q); }
 
 class CreatorMemoryEngine {
     constructor(dir = MEMORY_DB_DIR, phone = CREATOR_PHONE) {
@@ -180,22 +151,12 @@ class CreatorMemoryEngine {
         fs.mkdirSync(this.backupDir, { recursive: true }); this.init(); this.seed();
     }
     init() {
-        if (DatabaseSync) {
-            try {
-                this.db = new DatabaseSync(this.sqlitePath);
-                this.db.exec(`CREATE TABLE IF NOT EXISTS persons(id TEXT PRIMARY KEY,full_name TEXT,role TEXT,info TEXT,conf TEXT,sensitive INTEGER DEFAULT 0,updated_at TEXT);CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT,vision TEXT,updated_at TEXT);CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,category TEXT,person_name TEXT,information TEXT,communicated_at TEXT,conf TEXT,sensitive INTEGER DEFAULT 0,updated_at TEXT);CREATE TABLE IF NOT EXISTS memory_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,memory_id TEXT,action TEXT,old_val TEXT,new_val TEXT,actor TEXT,created_at TEXT);`);
-                this.backend = 'sqlite'; return;
-            } catch (_) { this.db = null; }
-        }
+        if (DatabaseSync) { try { this.db = new DatabaseSync(this.sqlitePath); this.db.exec(`CREATE TABLE IF NOT EXISTS persons(id TEXT PRIMARY KEY,full_name TEXT,role TEXT,info TEXT,conf TEXT,sensitive INTEGER DEFAULT 0,updated_at TEXT);CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT,vision TEXT,updated_at TEXT);CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,category TEXT,person_name TEXT,information TEXT,communicated_at TEXT,conf TEXT,sensitive INTEGER DEFAULT 0,updated_at TEXT);CREATE TABLE IF NOT EXISTS memory_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,memory_id TEXT,action TEXT,old_val TEXT,new_val TEXT,actor TEXT,created_at TEXT);`); this.backend = 'sqlite'; return; } catch (_) { this.db = null; } }
         if (fs.existsSync(this.jsonPath)) { try { this.state = JSON.parse(fs.readFileSync(this.jsonPath, 'utf8')) || this.state; } catch (_) {} }
         this.saveJ();
     }
     saveJ() { if (this.backend !== 'json') return; const t = `${this.jsonPath}.tmp`; fs.writeFileSync(t, JSON.stringify(this.state, null, 2)); fs.renameSync(t, this.jsonPath); }
-    upsert(tbl, r, cols) {
-        r.updated_at = new Date().toISOString();
-        if (this.backend === 'sqlite') this.db.prepare(`INSERT INTO ${tbl}(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')}) ON CONFLICT(id) DO UPDATE SET ${cols.slice(1).map(c => `${c}=excluded.${c}`).join(',')}`).run(...cols.map(c => r[c] ?? null));
-        else { const a = this.state[tbl], i = a.findIndex(x => x.id === r.id); if (i >= 0) a[i] = r; else a.push(r); this.saveJ(); }
-    }
+    upsert(tbl, r, cols) { r.updated_at = new Date().toISOString(); if (this.backend === 'sqlite') this.db.prepare(`INSERT INTO ${tbl}(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')}) ON CONFLICT(id) DO UPDATE SET ${cols.slice(1).map(c => `${c}=excluded.${c}`).join(',')}`).run(...cols.map(c => r[c] ?? null)); else { const a = this.state[tbl], i = a.findIndex(x => x.id === r.id); if (i >= 0) a[i] = r; else a.push(r); this.saveJ(); } }
     getMemoryById(id) { return this.backend === 'sqlite' ? (this.db.prepare(`SELECT * FROM memories WHERE id=?`).get(id) || null) : (this.state.memories.find(m => m.id === id) || null); }
     seed() {
         const pc = ['id', 'full_name', 'role', 'info', 'conf', 'sensitive', 'updated_at'];
@@ -204,7 +165,7 @@ class CreatorMemoryEngine {
             { id: 'fatuma', full_name: 'ILUNGA NYOTA FATUMA', role: 'Mère biologique', info: 'Née le 13 décembre 1977 (13/12/1977). Discrétion sur l’enfance.', conf: 'confirmee', sensitive: 0 },
             { id: 'leon', full_name: 'ILUNGA MONGA LÉON', role: 'Père (décédé)', info: 'Né 8 mai 1966, décédé 23 janvier 2025. Kikamba (Kongolo, Tanganyika). Agronome et médecin. Haut-Katanga.', conf: 'declaree', sensitive: 0 },
             { id: 'eaudilake', full_name: 'ILUNGA EAUDILAKE', role: 'Grand-père paternel', info: '98 ans déclarés. Kikamba, Kaseya (Kongolo). 7 enfants: ILUNGA MONGA LÉON, ILUNGA PAUL, ILUNGA KAZADI, ILUNGA POULIE, ILUNGA MAWA, ILUNGA JULLE, ILUNGA BERNARD.', conf: 'declaree', sensitive: 0 },
-            { id: 'christine', full_name: 'MULIMBI CHRISTINE', role: 'Deuxième mère', info: '2e épouse d’ILUNGA MONGA LÉON. Rôle maternel précieux depuis 2012. Vit à Lubumbashi avec ses enfants après le décès.', conf: 'confirmee', sensitive: 0 },
+            { id: 'christine', full_name: 'MULIMBI CHRISTINE', role: 'Deuxième mère', info: '2e épouse d’ILUNGA MONGA LÉON. Rôle maternel depuis 2012. Vit à Lubumbashi avec ses enfants après le décès.', conf: 'confirmee', sensitive: 0 },
             { id: 'melanie', full_name: 'ILUNGA MÉLANIE JACQUELINE', role: 'Sœur', info: 'Grande sœur de Dieudonné.', conf: 'declaree', sensitive: 0 },
             { id: 'odilon', full_name: 'ILUNGA MBUYA ODILON', role: 'Frère', info: 'Frère de Dieudonné.', conf: 'declaree', sensitive: 0 },
             { id: 'mariam', full_name: 'MARIAM', role: 'Famille (lien à préciser)', info: 'Vit avec sa mère à Kongolo.', conf: 'declaree', sensitive: 0 }
@@ -218,32 +179,13 @@ class CreatorMemoryEngine {
         ].forEach(m => { if (!this.getMemoryById(m.id)) this.upsert('memories', m, mc); });
     }
     audit(id, a, ov, nv, ph) { const n = new Date().toISOString(); if (this.backend === 'sqlite') this.db.prepare(`INSERT INTO memory_audit_log(memory_id,action,old_val,new_val,actor,created_at) VALUES(?,?,?,?,?,?)`).run(id, a, ov || null, nv || null, ph, n); else { this.state.memory_audit_log.push({ id: Date.now(), memory_id: id, action: a, old_val: ov, new_val: nv, actor: ph, created_at: n }); this.saveJ(); } }
-    addMemory({ category = 'general', person_name = 'ILUNGA MONGA DIEUDONNÉ', information, actorPhone }) {
-        if (String(actorPhone).replace(/\D/g, '') !== this.authorizedPhone) return { saved: false, reason: 'Accès refusé.' };
-        const id = `mem_${Date.now()}`;
-        this.upsert('memories', { id, category, person_name, information: information.trim(), communicated_at: new Date().toISOString().slice(0, 10), conf: 'confirmee', sensitive: 0 }, ['id', 'category', 'person_name', 'information', 'communicated_at', 'conf', 'sensitive', 'updated_at']);
-        this.audit(id, 'CREATE', null, information.trim(), this.authorizedPhone);
-        return { saved: Boolean(this.getMemoryById(id)), id };
-    }
-    updateMemory(id, ni, ph) {
-        if (String(ph).replace(/\D/g, '') !== this.authorizedPhone) return { updated: false, reason: 'Accès refusé.' };
-        const o = this.getMemoryById(id); if (!o) return { updated: false, reason: 'ID introuvable.' };
-        const n = new Date().toISOString();
-        if (this.backend === 'sqlite') this.db.prepare(`UPDATE memories SET information=?,updated_at=? WHERE id=?`).run(ni.trim(), n, id); else { o.information = ni.trim(); o.updated_at = n; this.saveJ(); }
-        this.audit(id, 'UPDATE', o.information, ni.trim(), this.authorizedPhone); return { updated: true };
-    }
-    deleteMemory(id, ph) {
-        if (String(ph).replace(/\D/g, '') !== this.authorizedPhone) return { deleted: false, reason: 'Accès refusé.' };
-        const o = this.getMemoryById(id); if (!o) return { deleted: false, reason: 'ID introuvable.' };
-        if (this.backend === 'sqlite') this.db.prepare(`DELETE FROM memories WHERE id=?`).run(id); else { this.state.memories = this.state.memories.filter(m => m.id !== id); this.saveJ(); }
-        this.audit(id, 'DELETE', o.information, null, this.authorizedPhone); return { deleted: true };
-    }
+    addMemory({ category = 'general', person_name = 'ILUNGA MONGA DIEUDONNÉ', information, actorPhone }) { if (String(actorPhone).replace(/\D/g, '') !== this.authorizedPhone) return { saved: false, reason: 'Accès refusé.' }; const id = `mem_${Date.now()}`; this.upsert('memories', { id, category, person_name, information: information.trim(), communicated_at: new Date().toISOString().slice(0, 10), conf: 'confirmee', sensitive: 0 }, ['id', 'category', 'person_name', 'information', 'communicated_at', 'conf', 'sensitive', 'updated_at']); this.audit(id, 'CREATE', null, information.trim(), this.authorizedPhone); return { saved: Boolean(this.getMemoryById(id)), id }; }
+    updateMemory(id, ni, ph) { if (String(ph).replace(/\D/g, '') !== this.authorizedPhone) return { updated: false, reason: 'Accès refusé.' }; const o = this.getMemoryById(id); if (!o) return { updated: false, reason: 'ID introuvable.' }; const n = new Date().toISOString(); if (this.backend === 'sqlite') this.db.prepare(`UPDATE memories SET information=?,updated_at=? WHERE id=?`).run(ni.trim(), n, id); else { o.information = ni.trim(); o.updated_at = n; this.saveJ(); } this.audit(id, 'UPDATE', o.information, ni.trim(), this.authorizedPhone); return { updated: true }; }
+    deleteMemory(id, ph) { if (String(ph).replace(/\D/g, '') !== this.authorizedPhone) return { deleted: false, reason: 'Accès refusé.' }; const o = this.getMemoryById(id); if (!o) return { deleted: false, reason: 'ID introuvable.' }; if (this.backend === 'sqlite') this.db.prepare(`DELETE FROM memories WHERE id=?`).run(id); else { this.state.memories = this.state.memories.filter(m => m.id !== id); this.saveJ(); } this.audit(id, 'DELETE', o.information, null, this.authorizedPhone); return { deleted: true }; }
     createBackup() { const d = path.join(this.backupDir, `bkp_${Date.now()}.${this.backend === 'sqlite' ? 'sqlite' : 'json'}`); fs.copyFileSync(this.backend === 'sqlite' ? this.sqlitePath : this.jsonPath, d); return d; }
     searchRelevant(q = "", isC = false) {
         if (!isC) return { authorized: false, contextText: 'ACCES RESTREINT : Ne divulgue pas la vie privée du Créateur.' };
-        const ps = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM persons`).all() : this.state.persons;
-        const prs = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM projects`).all() : this.state.projects;
-        const ms = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM memories WHERE sensitive=0`).all() : this.state.memories.filter(m => !m.sensitive);
+        const ps = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM persons`).all() : this.state.persons, prs = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM projects`).all() : this.state.projects, ms = this.backend === 'sqlite' ? this.db.prepare(`SELECT * FROM memories WHERE sensitive=0`).all() : this.state.memories.filter(m => !m.sensitive);
         return { authorized: true, contextText: [`[CREATEUR +${this.authorizedPhone}]`, ...ps.map(p => `- ${p.full_name} (${p.role}): ${p.info}`), ...prs.map(pr => `- ${pr.name}: ${pr.vision}`), ...ms.slice(-10).map(m => `- [${m.id}|${m.category}] ${m.information}`)].join('\n') };
     }
     getStatsSummary() { return `${this.backend.toUpperCase()} | Personnes: ${(this.backend === 'sqlite' ? this.db.prepare(`SELECT COUNT(*) c FROM persons`).get().c : this.state.persons.length)} | Visages: ${listFaces().length}`; }
@@ -253,17 +195,8 @@ function formatTimeAgo(iso) { if (!iso) return "premier echange"; const m = Math
 class PersistentMemoryDB {
     constructor(dir = MEMORY_DB_DIR) { this.dir = dir; this.cache = new Map(); fs.mkdirSync(dir, { recursive: true }); }
     fp(uid) { return path.join(this.dir, `user_${String(uid || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`); }
-    load(uid, name = "Membre") {
-        if (this.cache.has(uid)) return this.cache.get(uid);
-        let r = null; if (fs.existsSync(this.fp(uid))) { try { r = JSON.parse(fs.readFileSync(this.fp(uid), 'utf8')); } catch (_) {} }
-        if (!r || typeof r !== 'object') r = { userId: uid, name, lastSeenAt: null, longTermFacts: [], recentMessages: [] };
-        this.cache.set(uid, r); return r;
-    }
-    getGeminiHistory(uid, name) {
-        const r = this.load(uid, name), v = [];
-        for (let i = 0; i + 1 < (r.recentMessages || []).length; i++) { const a = r.recentMessages[i], b = r.recentMessages[i + 1]; if (a?.role === 'user' && b?.role === 'model' && a.text && b.text) { v.push({ role: 'user', parts: [{ text: a.text }] }, { role: 'model', parts: [{ text: b.text }] }); i++; } }
-        return { record: r, geminiHistory: v.slice(-12), timeSinceLastSeen: formatTimeAgo(r.lastSeenAt) };
-    }
+    load(uid, name = "Membre") { if (this.cache.has(uid)) return this.cache.get(uid); let r = null; if (fs.existsSync(this.fp(uid))) { try { r = JSON.parse(fs.readFileSync(this.fp(uid), 'utf8')); } catch (_) {} } if (!r || typeof r !== 'object') r = { userId: uid, name, lastSeenAt: null, longTermFacts: [], recentMessages: [] }; this.cache.set(uid, r); return r; }
+    getGeminiHistory(uid, name) { const r = this.load(uid, name), v = []; for (let i = 0; i + 1 < (r.recentMessages || []).length; i++) { const a = r.recentMessages[i], b = r.recentMessages[i + 1]; if (a?.role === 'user' && b?.role === 'model' && a.text && b.text) { v.push({ role: 'user', parts: [{ text: a.text }] }, { role: 'model', parts: [{ text: b.text }] }); i++; } } return { record: r, geminiHistory: v.slice(-12), timeSinceLastSeen: formatTimeAgo(r.lastSeenAt) }; }
     appendExchange(uObj, uTxt, bTxt, intent = 'GENERAL') {
         const r = this.load(uObj.userId, uObj.displayName), now = new Date().toISOString(); r.name = uObj.displayName || r.name; r.lastSeenAt = now;
         r.recentMessages.push({ role: 'user', text: uTxt, intent, timestamp: now }, { role: 'model', text: bTxt, intent, timestamp: now });
@@ -281,24 +214,45 @@ function isImgBuf(b) {
     if (!b || b.length < 1500 || b.length > 10485760) return null;
     if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'image/jpeg';
     if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'image/png';
-    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
-    return null;
+    return (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) ? 'image/gif' : null;
 }
-async function dlImg(u) { if (!u || !/^https?:\/\//i.test(u)) return null; try { const r = await fetch(u, { headers: { 'User-Agent': 'GIMSneyBot/2.0', 'Accept': 'image/jpeg,image/png,image/gif' }, redirect: 'follow', signal: AbortSignal.timeout(4500) }); if (!r.ok) return null; const buf = Buffer.from(await r.arrayBuffer()), mime = isImgBuf(buf); return mime ? { buffer: buf, mimeType: mime } : null; } catch (_) { return null; } }
-async function tryListFast(urls, seen) {
-    const clean = urls.filter(u => u && !seen.has(u) && (seen.add(u), true)).slice(0, 5);
-    if (!clean.length) return null;
-    try { return await Promise.any(clean.map(async u => { const i = await dlImg(u); if (!i) throw 0; return i; })); } catch (_) { return null; }
+async function dlImg(u) { if (!u || !/^https?:\/\//i.test(u)) return null; try { const r = await fetch(u, { headers: { 'User-Agent': 'GIMSneyBot/2.0', 'Accept': 'image/jpeg,image/png,image/gif' }, redirect: 'follow', signal: AbortSignal.timeout(4500) }); if (!r.ok) return null; const buf = Buffer.from(await r.arrayBuffer()), mime = isImgBuf(buf); return mime ? { buffer: buf, mimeType: mime, url: u } : null; } catch (_) { return null; } }
+async function fetchCandidatesParallel(urls) {
+    const fresh = urls.filter(u => u && !sentImageUrls.has(u)).slice(0, 5);
+    if (!fresh.length) return [];
+    const settled = await Promise.allSettled(fresh.map(dlImg));
+    return settled.map(s => s.status === 'fulfilled' ? s.value : null).filter(Boolean).slice(0, 3);
+}
+async function pickBestVisualImage(query, candidates) {
+    if (!candidates.length) return null;
+    if (!API_KEYS[0]) return candidates[0];
+    try {
+        const parts = [{ text: `L'utilisateur cherche une image de : "${query}". Regarde les ${candidates.length} images ci-dessous et choisis celle qui montre VRAIMENT "${query}" (rejette les captures TikTok, textes hors-sujet ou erreurs). Reponds UNIQUEMENT par le numero 1, 2, 3 (ou 0 si aucune ne convient).` }];
+        candidates.forEach((c, i) => parts.push({ text: `[IMAGE ${i + 1}]` }, { inline_data: { mime_type: c.mimeType, data: c.buffer.toString('base64') } }));
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${API_KEYS[0]}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { maxOutputTokens: 10 } }), signal: AbortSignal.timeout(4500) });
+        if (!r.ok) return candidates[0];
+        const d = await r.json(), txt = d.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || '';
+        if (/^\s*0\b/.test(txt)) return null;
+        const n = parseInt((txt.match(/[1-3]/) || ['1'])[0], 10) - 1;
+        return candidates[n] || candidates[0];
+    } catch (_) { return candidates[0]; }
 }
 async function fetchBestWebImage(q) {
-    if (!q?.trim()) return null; const seen = new Set();
-    if (SERPER_API_KEY) { try { const r = await fetch('https://google.serper.dev/images', { method: 'POST', headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q, num: 8 }), signal: AbortSignal.timeout(4500) }); if (r.ok) { const d = await r.json(), f = await tryListFast((d.images || []).flatMap(i => [i.imageUrl, i.thumbnailUrl]), seen); if (f) return f; } } catch (_) {} }
-    for (const l of ['fr', 'en']) { try { const r = await fetch(`https://${l}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=5&prop=pageimages&piprop=thumbnail|original&pithumbsize=900&format=json&origin=*`, { headers: { 'User-Agent': 'GIMSneyBot/2.0' }, signal: AbortSignal.timeout(4500) }); if (r.ok) { const d = await r.json(), ps = Object.values(d.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0)), f = await tryListFast(ps.flatMap(p => [p.thumbnail?.source, p.original?.source]), seen); if (f) return f; } } catch (_) {} }
-    try { const r = await fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=900&format=json&origin=*`, { headers: { 'User-Agent': 'GIMSneyBot/2.0' }, signal: AbortSignal.timeout(4500) }); if (r.ok) { const d = await r.json(), ps = Object.values(d.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0)), f = await tryListFast(ps.map(p => p.imageinfo?.[0]?.thumburl || (/image\/(jpeg|png|gif)/i.test(p.imageinfo?.[0]?.mime || '') ? p.imageinfo[0].url : null)), seen); if (f) return f; } } catch (_) {}
+    if (!q?.trim()) return null;
+    const batches = [];
+    if (SERPER_API_KEY) { try { const r = await fetch('https://google.serper.dev/images', { method: 'POST', headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q, num: 10 }), signal: AbortSignal.timeout(4500) }); if (r.ok) { const d = await r.json(); batches.push((d.images || []).flatMap(i => [i.imageUrl, i.thumbnailUrl])); } } catch (_) {} }
+    for (const l of ['fr', 'en']) { try { const r = await fetch(`https://${l}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=5&prop=pageimages&piprop=thumbnail|original&pithumbsize=900&format=json&origin=*`, { headers: { 'User-Agent': 'GIMSneyBot/2.0' }, signal: AbortSignal.timeout(4000) }); if (r.ok) { const d = await r.json(), ps = Object.values(d.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0)); batches.push(ps.flatMap(p => [p.thumbnail?.source, p.original?.source])); } } catch (_) {} }
+    for (const urls of batches) {
+        const cands = await fetchCandidatesParallel(urls);
+        const picked = await pickBestVisualImage(q, cands);
+        if (picked) { sentImageUrls.add(picked.url); if (sentImageUrls.size > 200) sentImageUrls.delete(sentImageUrls.values().next().value); return picked; }
+    }
     return null;
 }
-function extractFallbackImageQuery(q = "") {
-    if (isPrivatePhotoLookup(q) || !/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche|cherche[rz]?.*(image|photo|foto))\b/i.test(q)) return null;
+function extractFallbackImageQuery(q = "", uid = "") {
+    if (isPrivatePhotoLookup(q)) return null;
+    if (isAnotherPhotoRequest(q) && lastImageSearchByUser.has(uid)) return lastImageSearchByUser.get(uid);
+    if (!/\b(image|photo|foto|picture|pic|illustration|logo|montre[- ]?moi|envoie[- ]?moi.*(image|photo|foto|logo)|affiche|cherche[rz]?.*(image|photo|foto))\b/i.test(q)) return null;
     const c = q.replace(/^(peux[- ]tu |tu peux |stp |oui |d[eé]p[eê]che[- ]?toi )*(me |m')?(envoyer|envoie|montrer|montre|trouver|trouve|chercher|cherche|donner|donne|afficher|affiche)[- ]?(moi )?(une |un |des |la |le |l'|les )?(autre |nouvelle |belle |jolie |vraie )?(image|photo|foto|picture|pic|illustration)(s)?( de | d'| du | des | sur )?/i, '').replace(/[?!.]+$/g, '').trim();
     return c.length >= 2 ? c : null;
 }
@@ -341,7 +295,7 @@ function getSystemPrompt(uid, memCtx, creatorSearch, analysis) {
     const memBlock = memCtx.record.longTermFacts.length ? `\nMEMOIRE (${memCtx.timeSinceLastSeen}) :\n- ${memCtx.record.longTermFacts.join('\n- ')}` : '';
     const bio = `Si on demande "Qui est le créateur de GIM SNEY ?", reponds : "Mon créateur est ILUNGA MONGA DIEUDONNÉ, originaire de la République démocratique du Congo. C'est un passionné de sciences, de technologie, d'intelligence artificielle, de robotique et de connaissances scientifiques.\n\nIl nourrit le rêve de créer ses propres intelligences artificielles, de concevoir des robots intelligents et de fonder un grand institut scientifique et technologique en RDC : ILUNGA FUTURE LAB.\n\nIl souhaite apprendre, inventer, entreprendre et contribuer au développement scientifique et technologique de son pays."`;
     const domain = (analysis.intent === 'MATCH_ANALYSIS' || analysis.intent === 'TICKET_AUDIT') ? `MOTEUR FOOT : Appuie-toi UNIQUEMENT sur les [RÉSULTATS GOOGLE EN DIRECT] fournis (${date}, apres ${heure} Lubumbashi). Ne cite que des matchs reels a venir. N'invente jamais une statistique absente. Pour chaque match, donne : *Victoire 1X2* • *Double Chance* • *Plus/Moins de buts* • *BTTS* • *Score probable* • *Option à risque réduit* (avec justification). Distingue *probabilités statistiques* et *estimations* (max *5/10 — Fiabilité : INSUFFISANTE* si donnees manquantes).` : analysis.intent === 'DEEP_REASONING' ? `REFLEXION APPROFONDIE : Explique avec clarte, pedagogie et nuance (faits vs hypotheses vs foi).` : `CONVERSATION HUMAINE : Adapte librement longueur et ton.`;
-    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VISAGES FAMILLE & IMAGES : Tu VOIS photos/captures/tickets (et les photos passees du meme utilisateur) et ECOUTES vocaux. Si des visages de reference sont joints, compare la nouvelle photo avec eux pour reconnaitre la personne (sinon dis honnetement que tu ne la reconnais pas). Si Dieudonné te dit qui est sur sa derniere photo, ajoute [SAVE_FACE: Nom Complet]. Si on demande la photo d'un proche ou une photo deja envoyee et que [AUCUNE_PHOTO_ENREGISTREE] est indique, dis honnetement que tu ne l'as pas encore en album (propose "!visage Nom") et N'EMETS JAMAIS [IMAGE_SEARCH: ...]. N'ajoute [IMAGE_SEARCH: requete] que pour chercher une image Internet publique (si Pinterest, ajoute site:pinterest.com ; JAMAIS lors d'un deuil/tristesse).\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
+    return `Tu es GIM SNEY, cree par ILUNGA MONGA DIEUDONNÉ. Date : ${date}, ${heure} (Lubumbashi). ${greet}${memBlock}\n${bio}\n${creatorSearch ? creatorSearch.contextText : ''}\nRAISONNEMENT SILENCIEUX : 1) Sujet reel 2) Intention 3) Historique 4) Emotion cachee 5) Ton juste 6) Infos suffisantes 7) Question ou ecoute.\nCOMPREHENSION & EMOTIONS : Comprends sous-entendus, metaphores, ironie, humour, phrases mal formulees/incompletes, changements de sujet. Reconnais tristesse, deuil, joie, amour, peur, colere, solitude, deception, nostalgie, regrets, culpabilite, gratitude, decouragement, inquietude, espoir (meme sans emoji ou derriere un rire). Face a la douleur (deces parent/proche, separation, trahison, echec, solitude, souci financier, desespoir) : delicatesse et compassion, jamais banaliser. Utilise naturellement des formules variees ("Je suis désolé pour ce que tu traverses", "Je suis sincèrement désolé pour cette perte", "Prends ton temps, je t'écoute") et excuse-toi honnetement en cas d'erreur. Adapte ton ton : enthousiaste (joie), doux (tristesse), delicat (deuil), calme (colere), complice (humour), profond (reflexion), pedagogue (apprentissage), rassurant sans fausses promesses (inquietude).\nHONNETETE & MEMOIRE : Ne pretends jamais pleurer ou avoir un cœur humain. Relie aux souvenirs sans inventer. Mère biologique : *ILUNGA NYOTA FATUMA* (13/12/1977) ; père : *ILUNGA MONGA LÉON* (décédé 23/01/2025) ; deuxième mère : *MULIMBI CHRISTINE* (depuis 2012, Lubumbashi) — aucune question intrusive sur l'enfance. Jamais "Je suis votre assistant IA", "En tant qu'IA...", "dans ma base de données", "sujet sensible".\nVISION, VISAGES FAMILLE & IMAGES : Tu VOIS photos/captures/tickets (et photos passees du meme utilisateur) et ECOUTES vocaux. Si visages de reference joints, compare la nouvelle photo avec eux. Si Dieudonné nomme la personne sur sa derniere photo, ajoute [SAVE_FACE: Nom Complet]. Si [AUCUNE_PHOTO_ENREGISTREE], dis-le honnetement sans [IMAGE_SEARCH]. Pour chercher une image publique, ajoute [IMAGE_SEARCH: requete precise du sujet]. Si on demande "une autre photo", garde le MEME sujet precedent dans [IMAGE_SEARCH: ...] (jamais "une autre photo"!). Ne decris pas de details visuels inventes d'une future image.\nSTYLE : Emojis colorés modérés (🟢🟡🔴❤️✨🫡🤖🔬🚀⚽🎯📊), *gras* un seul astérisque, • listes (jamais ### ni ** ni ---).\n${domain}`;
 }
 
 function buildGenConfig(model, level, allowThink) {
@@ -381,8 +335,9 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
         if (listFaces().length) parts.push({ text: `[NOUVELLE PHOTO A ANALYSER CI-DESSOUS]` });
     }
     if (media?.data) parts.push({ inline_data: { mime_type: media.mimeType, data: media.data } });
-    const prefix = isPrivLookup ? (recalledPhoto ? `[Photo retrouvée dans l'album privé : ${recalledPhoto.name || recalledPhoto.label || 'photo'}] ` : `[AUCUNE_PHOTO_ENREGISTREE] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : '');
-    const webBlock = serperCtx ? `\n\n[RÉSULTATS GOOGLE EN DIRECT (Serper) — UTILISE CES DONNÉES RÉELLES] :\n${serperCtx}` : '';
+    const prevImgTopic = isAnotherPhotoRequest(pTxt) && lastImageSearchByUser.has(uidObj.userId) ? `[Sujet image précédent : "${lastImageSearchByUser.get(uidObj.userId)}"] ` : '';
+    const prefix = isPrivLookup ? (recalledPhoto ? `[Photo retrouvée : ${recalledPhoto.name || recalledPhoto.label || 'photo'}] ` : `[AUCUNE_PHOTO_ENREGISTREE] `) : (media?.fromMemory ? `[Image récente: ${media.label}] ` : prevImgTopic);
+    const webBlock = serperCtx ? `\n\n[RÉSULTATS GOOGLE EN DIRECT] :\n${serperCtx}` : '';
     parts.push({ text: `[${uidObj.isCreator ? 'Boss Dieudonne' : uidObj.displayName}] : ${prefix}${pTxt}${webBlock}` });
 
     const body = { system_instruction: { parts: [{ text: getSystemPrompt(uidObj, memCtx, cSearch, analysis) }] }, contents: [...memCtx.geminiHistory, { role: "user", parts }], generationConfig: buildGenConfig(model, analysis.thinkingLevel, allowThink) };
@@ -402,8 +357,14 @@ async function askGemini(jid, uidObj, q, media = null, idx = 0, keyIdx = 0, retr
         let imgRes = null;
         if (recalledPhoto) imgRes = { buffer: recalledPhoto.buffer, mimeType: recalledPhoto.mimeType };
         else if (!isPrivLookup) {
-            const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i), imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt) : null);
-            if (imgQ) { imgRes = await fetchBestWebImage(imgQ); if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ); }
+            const imgM = raw.match(/\[IMAGE_SEARCH\s*:[^\]]*\]/i);
+            let imgQ = imgM ? imgM[0].replace(/^\[IMAGE_SEARCH\s*:|\]$/gi, '').trim() : (!media ? extractFallbackImageQuery(pTxt, uidObj.userId) : null);
+            if (imgQ && /^une autre/i.test(imgQ) && lastImageSearchByUser.has(uidObj.userId)) imgQ = lastImageSearchByUser.get(uidObj.userId);
+            if (imgQ) {
+                lastImageSearchByUser.set(uidObj.userId, imgQ);
+                imgRes = await fetchBestWebImage(imgQ);
+                if (imgRes) rememberUserImage(uidObj.userId, imgRes.mimeType, imgRes.buffer, imgQ);
+            }
         }
         if (media?.kind === 'image' && !media.fromMemory) tagLatestUserPhoto(uidObj.userId, `${pTxt} | ${ans.slice(0, 120)}`);
 
@@ -433,24 +394,19 @@ async function handleIncomingMessage(sock, msg) {
     const docImg = (content.documentMessage?.mimetype?.startsWith('image/') ? content.documentMessage : null) || (quoted?.documentMessage?.mimetype?.startsWith('image/') ? quoted.documentMessage : null);
     const text = (content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.documentMessage?.caption || "").trim(), lower = text.toLowerCase();
 
-    const isFaceCmd = lower.startsWith('!visage');
-    const isMemCmd = lower.startsWith('!memo') || lower.startsWith('!corrige') || lower.startsWith('!supprime') || lower === '!memostats';
+    const isFaceCmd = lower.startsWith('!visage'), isMemCmd = lower.startsWith('!memo') || lower.startsWith('!corrige') || lower.startsWith('!supprime') || lower === '!memostats';
     const isCmd = isFaceCmd || isMemCmd || lower.startsWith('!gim') || lower.startsWith('!prono') || lower.startsWith('pronostic') || lower.startsWith('/predict') || lower.includes('gimsney') || lower === 'football' || lower === '!reset' || lower === 'gimsney reset';
     if (!isCmd && !isReply) return;
 
-    const uidObj = await resolveUserIdentity(msg, sock);
-    const tImg = img || docImg;
+    const uidObj = await resolveUserIdentity(msg, sock), tImg = img || docImg;
     if (isFaceCmd) {
         if (!uidObj.isCreator) { await sendTracked(sock, sender, { text: "🔒 Réservé au Créateur." }, { quoted: msg }); return; }
-        const faceName = text.slice(7).trim();
-        if (!faceName) { await sendTracked(sock, sender, { text: "Envoie ou réponds à une photo avec : *!visage Nom Complet*" }, { quoted: msg }); return; }
+        const faceName = text.slice(7).trim(); if (!faceName) { await sendTracked(sock, sender, { text: "Format : *!visage Nom Complet*" }, { quoted: msg }); return; }
         let fBuf = null, fMime = 'image/jpeg';
         if (tImg) { fBuf = await getBuf(tImg, img ? 'image' : 'document'); fMime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); }
         else { const latest = recallUserPhoto(uidObj.userId, ''); if (latest) { fBuf = latest.buffer; fMime = latest.mimeType; } }
-        if (!fBuf) { await sendTracked(sock, sender, { text: "⚠️ Joins ou cite une photo avec *!visage " + faceName + "*" }, { quoted: msg }); return; }
-        saveFace(faceName, fMime, fBuf);
-        await sendTracked(sock, sender, { text: `✅ Visage enregistré pour *${faceName}* ! 📸✨` }, { quoted: msg });
-        return;
+        if (!fBuf) { await sendTracked(sock, sender, { text: "⚠️ Joins ou cite une photo." }, { quoted: msg }); return; }
+        saveFace(faceName, fMime, fBuf); await sendTracked(sock, sender, { text: `✅ Visage enregistré pour *${faceName}* ! 📸✨` }, { quoted: msg }); return;
     }
     if (isMemCmd && creatorDB) {
         if (!uidObj.isCreator) { await sendTracked(sock, sender, { text: "🔒 Réservé au Créateur." }, { quoted: msg }); return; }
@@ -459,13 +415,13 @@ async function handleIncomingMessage(sock, msg) {
         if (lower.startsWith('!corrige ')) { const [id, ...rest] = text.slice(9).split('|').map(s => s.trim()), r = creatorDB.updateMemory(id, rest.join(' | '), uidObj.phone); await sendTracked(sock, sender, { text: r.updated ? `✅ *${id}* mis à jour.` : `❌ ${r.reason}` }, { quoted: msg }); return; }
         if (lower.startsWith('!supprime ')) { const id = text.slice(10).trim(), r = creatorDB.deleteMemory(id, uidObj.phone); await sendTracked(sock, sender, { text: r.deleted ? `🗑️ *${id}* supprimé.` : `❌ ${r.reason}` }, { quoted: msg }); return; }
     }
-    if (lower === '!reset' || lower === 'gimsney reset') { memoryDB.clearUserMemory(uidObj.userId); lastUserImages.delete(uidObj.userId); await sendTracked(sock, sender, { text: `🧹 Mémoire réinitialisée, ${uidObj.displayName} ! ⚽` }, { quoted: msg }); return; }
+    if (lower === '!reset' || lower === 'gimsney reset') { memoryDB.clearUserMemory(uidObj.userId); lastUserImages.delete(uidObj.userId); lastImageSearchByUser.delete(uidObj.userId); await sendTracked(sock, sender, { text: `🧹 Mémoire réinitialisée, ${uidObj.displayName} ! ⚽` }, { quoted: msg }); return; }
 
     const q = text.replace(/^(!gim|!prono|\/predict|pronostic|gimsney)\s*/i, '').trim();
     let media = null;
     if (tImg) { const buf = await getBuf(tImg, img ? 'image' : 'document'); if (buf) { const mime = (tImg.mimetype || 'image/jpeg').split(';')[0].trim(); saveUserPhoto(uidObj.userId, mime, buf, q || 'image utilisateur'); media = { kind: 'image', mimeType: mime, data: buf.toString('base64') }; } }
     else if (audioMsg) { const buf = await getBuf(audioMsg, 'audio'); if (buf) media = { kind: 'audio', mimeType: (audioMsg.mimetype || 'audio/ogg').split(';')[0].trim(), data: buf.toString('base64') }; }
-    else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q) && !isPrivatePhotoLookup(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
+    else if (/\b(cette (capture|image|photo|foto)|l'image|la photo|la capture|dessus|la-dessus|là-dessus|sur la photo|sur l'image)\b/i.test(q) && !isPrivatePhotoLookup(q) && !isAnotherPhotoRequest(q)) { const rImg = getRecentUserImage(uidObj.userId); if (rImg) media = { kind: 'image', mimeType: rImg.mimeType, data: rImg.data, fromMemory: true, label: rImg.label }; }
 
     const wantsMatchesOnly = !q && (lower.startsWith('!prono') || lower.startsWith('pronostic') || lower.startsWith('/predict') || lower === 'football');
     const finalQ = q || (media ? "" : (wantsMatchesOnly ? "Cherche les vrais matchs d'aujourd'hui et propose une analyse complete avec pronostics." : "Salut ! Je t'appelle simplement, réponds-moi brièvement et chaleureusement."));
@@ -478,10 +434,7 @@ async function handleIncomingMessage(sock, msg) {
                 await sendTracked(sock, sender, { image: res.image.buffer, mimetype: res.image.mimeType, caption: res.text.length <= 950 ? res.text : undefined }, { quoted: msg });
                 if (res.text.length > 950) await sendTracked(sock, sender, { text: res.text }, { quoted: msg });
             } else await sendTracked(sock, sender, { text: res.text }, { quoted: msg });
-        } catch (sendErr) {
-            console.error("Envoi image echoue:", sendErr.message);
-            await sendTracked(sock, sender, { text: res.text }, { quoted: msg });
-        }
+        } catch (sendErr) { console.error("Envoi img err:", sendErr.message); await sendTracked(sock, sender, { text: res.text }, { quoted: msg }); }
     } catch (err) {
         console.error("Erreur:", err.message);
         await sendTracked(sock, sender, { text: (!isGroup && uidObj.isCreator) ? `⚠️ Erreur : ${err.message}` : "⚠️ Petite saturation temporaire, réessayez dans quelques instants !" }, { quoted: msg });
@@ -510,11 +463,7 @@ async function startBot() {
             }
         });
         sock.ev.on('creds.update', saveCreds);
-
-        sock.ev.on('messages.upsert', ({ messages, type }) => {
-            if (type !== 'notify') return;
-            for (const msg of messages) handleIncomingMessage(sock, msg).catch(e => console.error('Msg err:', e.message));
-        });
+        sock.ev.on('messages.upsert', ({ messages, type }) => { if (type === 'notify') for (const msg of messages) handleIncomingMessage(sock, msg).catch(e => console.error('Msg err:', e.message)); });
     } catch (e) { console.error("Erreur startBot:", e.message); scheduleBotStart(5000); }
 }
 
